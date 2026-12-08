@@ -40,14 +40,15 @@
   .card.open .hint { display:none; }
   .hidden { display:none !important; }
   /* Robinhood-style chart */
-  .chart { margin-top:12px; }
-  .chart .chg { font-size:15px; font-weight:600; }
+  .chart { float:right; width:112px; margin:0 0 8px 12px; text-align:center; }
+  .chart .chg { font-size:12px; font-weight:700; }
   .chart .chg span { color:var(--muted); font-weight:400; }
-  .chart svg { display:block; width:100%; max-width:420px; aspect-ratio:1/1; height:auto; margin:8px auto 0; }
-  .chart .range { display:flex; justify-content:space-around; max-width:420px; margin:6px auto 0; border-bottom:1px solid var(--line); }
-  .chart .range button { background:none; border:0; color:var(--muted); font-size:14px; font-weight:700; padding:10px 18px; }
+  .chart svg { display:block; width:112px; height:112px; margin-top:4px; background:#0b1120; border-radius:6px; }
+  .chart .range { display:flex; justify-content:space-between; margin-top:2px; }
+  .chart .range button { background:none; border:0; color:var(--muted); font-size:11px; font-weight:700; padding:6px 4px; min-width:32px; }
   .chart .range button[aria-pressed=true] { border-bottom:2px solid currentColor; }
-  .chart .note { font-size:11px; color:var(--muted); text-align:center; margin-top:6px; white-space:pre; }
+  .chart .note { display:none; }
+  .card::after { content:""; display:block; clear:both; }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
 </style>
@@ -107,8 +108,9 @@ function chartEl(s) {
 
   const wrap = document.createElement("div"); wrap.className = "chart";
   const head = document.createElement("div"); head.className = "chg"; head.style.color = color;
-  head.textContent = `${sign}$${Math.abs(diff).toFixed(2)} (${sign}${Math.abs(pctChg).toFixed(2)}%) `;
-  const when = document.createElement("span"); when.textContent = RANGES[range].label; head.appendChild(when);
+  head.textContent = `${sign}${Math.abs(pctChg).toFixed(2)}% `;
+  head.title = `${sign}$${Math.abs(diff).toFixed(2)} ${RANGES[range].label}`;
+  const when = document.createElement("span"); when.textContent = range; head.appendChild(when);
 
   const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none");
@@ -138,7 +140,7 @@ function addCharts(data) {
   for (const card of document.querySelectorAll("#report .card")) {
     const s = data[cardInfo(card).ticker];
     card.querySelector(".chart")?.remove();
-    if (s) card.insertBefore(chartEl(s), card.querySelector(".more, .hint"));
+    if (s) card.insertBefore(chartEl(s), card.firstChild);  // first child so it floats beside the header
   }
 }
 
