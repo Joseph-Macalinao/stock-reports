@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.json">
 <title>Stock Reports</title>
 <style>
-  :root { --bg:#f1f5f9; --fg:#0f172a; --muted:#64748b; --card:#fff; --line:#e2e8f0; --accent:#2563eb; }
+  :root { --bg:#0b1120; --fg:#e2e8f0; --muted:#94a3b8; --card:#111827; --line:#1f2937; --accent:#38bdf8; color-scheme:dark; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
          padding-bottom:env(safe-area-inset-bottom); }
@@ -21,7 +21,14 @@
   .tabs button[aria-selected=true] { color:#fff; border-color:#38bdf8; }
   .filters { padding:10px 16px; background:var(--bg); position:sticky; top:96px; z-index:1; }
   .filters button { border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:999px; padding:6px 14px; font-size:13px; white-space:nowrap; }
-  .filters button[aria-pressed=true] { background:var(--fg); color:#fff; border-color:var(--fg); }
+  .filters button[aria-pressed=true] { background:var(--accent); color:#0b1120; border-color:var(--accent); font-weight:600; }
+  /* Ask bar, pinned to the bottom */
+  main { padding-bottom:84px; }
+  #ask { position:fixed; left:0; right:0; bottom:0; z-index:3; display:flex; gap:8px; padding:10px 12px calc(env(safe-area-inset-bottom) + 10px);
+         background:#0f172a; border-top:1px solid var(--line); }
+  #ask input { flex:1; min-width:0; background:var(--card); color:var(--fg); border:1px solid #334155; border-radius:10px; padding:12px; font-size:16px; }
+  #ask input:focus { outline:2px solid var(--accent); border-color:transparent; }
+  #ask button { background:var(--accent); color:#0b1120; border:0; border-radius:10px; padding:0 18px; font-size:15px; font-weight:700; }
   main { max-width:680px; margin:0 auto; }
   #status { padding:24px 16px; color:var(--muted); text-align:center; }
   /* reports are email HTML with fixed paddings; tighten for phones */
@@ -57,9 +64,30 @@
   <div id="report"></div>
   <div id="history" class="hidden"></div>
 </main>
+<form id="ask">
+  <input id="q" type="text" enterkeyhint="send" autocomplete="off" aria-label="Ask about a stock"
+         placeholder="Ask, e.g. how long should I hold MSFT?">
+  <button type="submit">Ask</button>
+</form>
 <script>
 const $ = s => document.querySelector(s);
 let reports = [];  // ["2026-12-08-morning.html", ...] newest first
+let current = "";  // report on screen
+
+// Reports are light-themed email HTML; swap each light inline color for a dark one, per property.
+const DARK = {
+  bg:     { "#ffffff": "#111827", "#fff": "#111827", "#f1f5f9": "#0b1120", "#f8fafc": "#1e293b", "#0f172a": "#020617" },
+  text:   { "#0f172a": "#f1f5f9", "#334155": "#cbd5e1", "#475569": "#94a3b8", "#64748b": "#94a3b8",
+            "#16a34a": "#4ade80", "#dc2626": "#f87171", "#2563eb": "#38bdf8", "#d97706": "#fbbf24" },
+  border: { "#e2e8f0": "#1f2937", "#f1f5f9": "#1f2937" },
+};
+function darken(html) {
+  const swap = (map) => (m, pre, hex) => pre + (map[hex.toLowerCase()] || hex);
+  return html
+    .replace(/(background(?:-color)?\s*:\s*)(#[0-9a-f]{3,6})\b/gi, swap(DARK.bg))
+    .replace(/((?:^|[;"\s])color\s*:\s*)(#[0-9a-f]{3,6})\b/gi, swap(DARK.text))
+    .replace(/(border[\w-]*\s*:[^;"]*?)(#[0-9a-f]{3,6})\b/gi, swap(DARK.border));
+}
 
 // Reports are generated from news headlines (untrusted): strip anything executable before showing.
 function sanitize(doc) {
@@ -103,7 +131,8 @@ async function show(file) {
   try {
     const r = await fetch("reports/" + file, { cache: "no-cache" });
     if (!r.ok) throw new Error(r.status);
-    const body = sanitize(new DOMParser().parseFromString(await r.text(), "text/html"));
+    const body = sanitize(new DOMParser().parseFromString(darken(await r.text()), "text/html"));
+    current = file;
     $("#report").replaceChildren(...body.childNodes);
     enhance($("#report"));
     applyFilter();
@@ -159,6 +188,37 @@ function tab(name) {
   else { $("#report").replaceChildren(); $("#status").classList.remove("hidden"); $("#status").textContent = "No " + name + " report yet."; }
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) tab(b.dataset.tab); });
+
+// Ask: hand the question to Claude (free on the user's plan, no API key in this public page),
+// with the matching companies' cards from the report on screen as context.
+function cardInfo(card) {
+  const a = card.querySelector("a");
+  const ticker = a ? a.textContent.replace(/[^A-Z.\-]/g, "") : "";
+  const name = (card.textContent.split("·")[1] || "").trim();
+  // textContent, not innerText: collapsed cards hide their details from innerText
+  const text = [...card.childNodes].filter(n => !n.classList?.contains("hint"))
+    .map(n => n.textContent.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
+  return { ticker, name, text };
+}
+$("#ask").addEventListener("submit", e => {
+  e.preventDefault();
+  const q = $("#q").value.trim();
+  if (!q) return;
+  const words = new Set(q.toLowerCase().match(/[a-z.\-]+/g) || []);
+  const cards = [...document.querySelectorAll("#report .card")].map(cardInfo);
+  const hits = cards.filter(c =>
+    (c.ticker.length > 1 ? words.has(c.ticker.toLowerCase()) : new RegExp(`\\b${c.ticker}\\b`).test(q)) ||
+    (c.name && words.has(c.name.split(/[\s,]/)[0].toLowerCase())));
+  const { date, mode } = current ? label(current) : { date: "", mode: "" };
+  const context = (hits.length ? hits : cards.slice(0, 6)).map(c => "- " + c.text).join("\n").slice(0, 3500);
+  const prompt = `I'm a casual investor. My question: ${q}
+
+Context from my automated ${mode.toLowerCase()} stock report (${date}). Signals are mechanical (trend + RSI) plus a news read:
+${context || "(no matching stocks in today's report)"}
+
+Please check the latest price and news with web search, then answer plainly: what to do, a sensible holding period, and the main risks. Keep it short.`;
+  window.open("https://claude.ai/new?q=" + encodeURIComponent(prompt), "_blank", "noopener");
+});
 
 (async () => {
   try {
