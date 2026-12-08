@@ -350,9 +350,55 @@ def evening(watchlist):
     # Explain the movers: any watchlist stock moving 2%+, plus top 3 S&P losers and gainers.
     movers = [(t, f"{ch:+.1f}%") for t, _, ch in watch if abs(ch) >= 2][:6]
     movers += [(t, f"{ch:+.1f}%") for t, _, ch in sp[:3] + sp[::-1][:3]]
+    ah = print_after_hours(names, set(watchlist) | set(holdings))
     save_charts(data, watchlist + holdings + [t for t, _, _ in sp[:5] + sp[::-1][:5]])
     seen = {t for t, _ in movers}
-    print_news([(t, f"HOLDING {ch:+.1f}%") for t, _, ch in hold_moves if t not in seen] + movers)
+    ah = [(t, label) for t, label in ah if t not in seen]
+    seen |= {t for t, _ in ah}
+    print_news([(t, f"HOLDING {ch:+.1f}%") for t, _, ch in hold_moves if t not in seen] + ah + movers)
+
+
+AH_STEEP = 3.0       # S&P 500 after-hours move worth flagging
+AH_STEEP_MINE = 2.0  # lower bar for the watchlist and holdings
+
+
+def after_hours_moves(prices):
+    """{ticker: (close, latest, pct)} for a 5-minute prepost series per ticker: latest after-hours vs 4pm close."""
+    out = {}
+    for t, s in prices.items():
+        s = s.dropna()
+        reg = s[[x.time() < dt.time(16) for x in s.index]]
+        post = s[[x.time() >= dt.time(16) for x in s.index]]
+        if len(reg) and len(post):
+            close, last = float(reg.iloc[-1]), float(post.iloc[-1])
+            out[t] = (close, last, (last / close - 1) * 100)
+    return out
+
+
+def print_after_hours(names, mine):
+    """Steep after-hours moves (needs the run to be after 4pm ET). Returns [(ticker, label)] for news lookup."""
+    tickers = sorted(set(names) | set(mine))
+    try:
+        d = yf.download(tickers, period="1d", interval="5m", prepost=True, progress=False, group_by="ticker", threads=True)
+        moves = after_hours_moves({t: d[t]["Close"] for t in tickers if t in d.columns.get_level_values(0)})
+    except Exception as e:
+        print(f"\n== AFTER-HOURS MOVES ==\n  (after-hours data unavailable: {e})")
+        return []
+    steep = [(t, *v) for t, v in moves.items() if abs(v[2]) >= (AH_STEEP_MINE if t in mine else AH_STEEP)]
+    ups = sorted([m for m in steep if m[3] > 0], key=lambda m: -m[3])[:5]
+    downs = sorted([m for m in steep if m[3] < 0], key=lambda m: m[3])[:5]
+    mine_steep = [m for m in steep if m[0] in mine and m not in ups + downs]
+    print(f"\n== AFTER-HOURS MOVES (latest vs 4pm ET close; steep = {AH_STEEP:.0f}%+, or {AH_STEEP_MINE:.0f}%+ for "
+          f"watchlist/holdings; checked {len(moves)} stocks) ==")
+    if not steep:
+        print("  (no steep after-hours moves)")
+    for title, rows in [("STEEP INCREASES", ups), ("STEEP DROPS", downs), ("YOUR STOCKS / WATCHLIST", mine_steep)]:
+        if rows:
+            print(f"  {title}:")
+            for t, close, last, pct in rows:
+                tag = " [YOU OWN THIS]" if t in mine and t not in WATCHLIST else ""
+                print(f"    {t:6} close {close:9.2f} -> after-hours {last:9.2f} {pct:+6.1f}%  {names.get(t, ('',))[0]}{tag}")
+    return [(t, f"AFTER-HOURS {pct:+.1f}%") for t, _, _, pct in ups + downs + mine_steep]
 
 
 def signals_json(watchlist):
@@ -393,6 +439,10 @@ def _test():
     got = {r["ticker"]: round(ret, 1) for r, ret, _ in
            pick_alerts(rows, {"AAA": 110, "BBB": 95, "CCC": 103, "DDD": 50}, "2026-01-06")}
     assert got == {"AAA": 10.0, "BBB": 5.0}, got
+    idx = pd.DatetimeIndex(["2026-01-05 15:50", "2026-01-05 15:55", "2026-01-05 16:05", "2026-01-05 16:30"])
+    ah = after_hours_moves({"UP": pd.Series([99, 100, 104, 110], index=idx),        # close 100 -> 110 = +10%
+                            "NOPOST": pd.Series([99, 100], index=idx[:2])})         # no after-hours bars: skipped
+    assert list(ah) == ["UP"] and round(ah["UP"][2], 6) == 10, ah
     global HOLDINGS
     HOLDINGS, real_h = os.path.join(HERE, "_test_holdings.json"), HOLDINGS
     try:
