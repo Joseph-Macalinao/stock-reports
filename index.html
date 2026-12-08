@@ -39,27 +39,37 @@
   .card .hint { font-size:12px; color:var(--muted); margin-top:6px; }
   .card.open .hint { display:none; }
   .hidden { display:none !important; }
-  /* Live tab */
+  /* My Stocks: search bar on top, column on the left of the morning report */
   #gear { float:right; background:none; border:0; font-size:20px; line-height:1; padding:0 4px; cursor:pointer; }
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:12px 16px; padding:14px 16px; }
-  .panel h2 { font-size:15px; margin:0 0 10px; }
-  #chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
-  .chip { display:inline-flex; align-items:center; gap:6px; background:#1e293b; border-radius:999px; padding:6px 6px 6px 12px; font-weight:600; font-size:14px; }
-  .chip button { background:#334155; color:var(--fg); border:0; border-radius:50%; width:24px; height:24px; font-size:14px; cursor:pointer; }
-  #search { width:100%; background:#0b1120; color:var(--fg); border:1px solid #334155; border-radius:10px; padding:12px; font-size:16px; }
-  #results button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); color:var(--fg); padding:12px 4px; font-size:15px; cursor:pointer; }
-  #results button span { color:var(--muted); margin-left:8px; }
-  .msg { font-size:13px; color:var(--muted); margin-top:8px; min-height:1em; }
-  #refresh { width:100%; background:var(--accent); color:#0b1120; border:0; border-radius:10px; padding:14px; font-size:16px; font-weight:700; cursor:pointer; }
+  #toolbar { padding:10px 12px 0; }
+  #toolbar .bar { display:flex; gap:8px; }
+  #search { flex:1; min-width:0; background:var(--card); color:var(--fg); border:1px solid #334155; border-radius:10px; padding:12px; font-size:16px; }
+  #search:focus { outline:2px solid var(--accent); border-color:transparent; }
+  #refresh { background:var(--accent); color:#0b1120; border:0; border-radius:10px; padding:0 14px; font-size:15px; font-weight:700; cursor:pointer; white-space:nowrap; }
   #refresh:disabled { opacity:.6; }
-  #sig h3 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:20px 16px 6px; }
-  .row { background:var(--card); border:1px solid var(--line); border-radius:10px; margin:6px 16px; padding:10px 12px; }
-  .row .top { display:flex; align-items:center; gap:8px; }
-  .row .badge { color:#fff; font-size:11px; font-weight:700; padding:3px 8px; border-radius:4px; }
-  .row a { color:var(--accent); font-weight:700; text-decoration:none; }
-  .row .name { color:var(--muted); font-size:13px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .row .px { font-size:14px; text-align:right; white-space:nowrap; }
-  .row .why { font-size:13px; color:#cbd5e1; margin-top:4px; }
+  #results { background:var(--card); border-radius:10px; margin-top:4px; }
+  #results button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); color:var(--fg); padding:12px; font-size:15px; cursor:pointer; }
+  #results button span { color:var(--muted); margin-left:8px; }
+  .msg { font-size:13px; color:var(--muted); margin-top:6px; }
+  .msg:empty { display:none; }
+  #layout.side { display:grid; grid-template-columns:112px minmax(0,1fr); gap:8px; padding-left:8px; }
+  #mine h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:14px 0 8px; }
+  #mine .empty { font-size:12px; color:var(--muted); }
+  .hold { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; margin-bottom:6px; cursor:pointer; }
+  .hold .t { display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:14px; }
+  .hold .t button { background:#334155; color:var(--fg); border:0; border-radius:50%; width:22px; height:22px; font-size:13px; line-height:1; cursor:pointer; }
+  .hold .s { display:flex; justify-content:space-between; align-items:center; margin-top:4px; font-size:12px; }
+  .badge { color:#fff; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; }
+  .hold .why { display:none; font-size:12px; color:#cbd5e1; margin-top:6px; }
+  .hold.open .why { display:block; }
+  .live { clear:both; font-size:12px; color:var(--muted); margin-top:8px; padding-top:6px; border-top:1px dashed #334155; }
+  .live b { font-weight:700; }
+  @media (min-width:700px) { main { max-width:900px; } #layout.side { grid-template-columns:200px minmax(0,1fr); } }
+  @media (max-width:600px) {  /* make room for the left column on phones */
+    #layout.side .chart { width:76px; margin-left:8px; }
+    #layout.side .chart svg { width:76px; height:76px; }
+    #layout.side .chart .range button { min-width:0; padding:6px 1px; font-size:10px; }
+  }
   /* Robinhood-style chart */
   .chart { float:right; width:112px; margin:0 0 8px 12px; text-align:center; }
   .chart .chg { font-size:12px; font-weight:700; }
@@ -80,7 +90,6 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="morning" aria-selected="true">Morning</button>
     <button role="tab" data-tab="evening" aria-selected="false">Evening</button>
-    <button role="tab" data-tab="live" aria-selected="false">Live</button>
     <button role="tab" data-tab="history" aria-selected="false">History</button>
   </nav>
 </header>
@@ -92,23 +101,20 @@
   <button aria-pressed="false" data-f="EXPAND">Expand all</button>
 </div>
 <main>
-  <div id="status">Loading…</div>
-  <div id="report"></div>
-  <div id="history" class="hidden"></div>
-  <div id="live" class="hidden">
-    <section class="panel">
-      <h2>My Stocks</h2>
-      <div id="chips"></div>
-      <input id="search" type="search" autocomplete="off" placeholder="Search to add a stock you own" aria-label="Search stocks to add">
-      <div id="results"></div>
-      <div id="holdmsg" class="msg" role="status"></div>
-    </section>
-    <section class="panel">
-      <button id="refresh" type="button">↻ Refresh analysis</button>
-      <div id="refmsg" class="msg" role="status"></div>
-    </section>
-    <div id="sig"></div>
+  <div id="toolbar" class="hidden">
+    <div class="bar">
+      <input id="search" type="search" autocomplete="off" placeholder="+ Add a stock you own" aria-label="Search to add a stock you own">
+      <button id="refresh" type="button" aria-label="Refresh analysis">↻ Refresh</button>
+    </div>
+    <div id="results"></div>
+    <div id="msg" class="msg" role="status"></div>
   </div>
+  <div id="status">Loading…</div>
+  <div id="layout">
+    <aside id="mine" class="hidden" aria-label="My stocks"><h2>My Stocks</h2><div id="minelist"></div></aside>
+    <div id="report"></div>
+  </div>
+  <div id="history" class="hidden"></div>
 </main>
 <form id="ask">
   <input id="q" type="text" enterkeyhint="send" autocomplete="off" aria-label="Ask about a stock"
@@ -243,6 +249,7 @@ async function show(file) {
     $("#report").replaceChildren(...body.childNodes);
     enhance($("#report"));
     addCharts(await charts);
+    if (file.endsWith("morning.html")) addLive();
     applyFilter();
     $("#status").classList.add("hidden");
   } catch (e) {
@@ -277,12 +284,14 @@ function label(f) {
 
 function tab(name) {
   document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
-  const isHist = name === "history", isLive = name === "live";
+  const isHist = name === "history", isMorning = name === "morning";
   $("#history").classList.toggle("hidden", !isHist);
-  $("#live").classList.toggle("hidden", !isLive);
-  $("#filters").classList.toggle("hidden", isHist || isLive);
-  $("#report").classList.toggle("hidden", isHist || isLive);
-  if (isLive) { $("#status").classList.add("hidden"); loadLive(); return; }
+  $("#filters").classList.toggle("hidden", isHist);
+  $("#report").classList.toggle("hidden", isHist);
+  $("#toolbar").classList.toggle("hidden", !isMorning);
+  $("#mine").classList.toggle("hidden", !isMorning);
+  $("#layout").classList.toggle("side", isMorning);
+  if (isMorning) loadMine();
   if (isHist) {
     $("#status").classList.add("hidden");
     $("#history").replaceChildren(...reports.map(f => {
@@ -330,11 +339,12 @@ Please check the latest price and news with web search, then answer plainly: wha
   window.open("https://claude.ai/new?q=" + encodeURIComponent(prompt), "_blank", "noopener");
 });
 
-// ---- Live tab: holdings + on-demand refresh, through GitHub's API with a token kept only on this device ----
+// ---- My Stocks + Refresh (Morning tab), through GitHub's API with a token kept only on this device ----
 const REPO = "Joseph-Macalinao/stock-reports";
 const COLORS = { BUY: "#16a34a", SELL: "#dc2626", HOLD: "#64748b", AVOID: "#d97706" };
 const TICKER_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 let holdings = [], holdingsSha = null, tickers = [], signals = null;
+const say = t => $("#msg").textContent = t;
 
 const token = () => { try { return localStorage.getItem("ghToken") || ""; } catch { return ""; } };
 $("#gear").onclick = () => {
@@ -342,7 +352,7 @@ $("#gear").onclick = () => {
                    "It stays on this device. Leave empty to remove it.", token() ? "(saved - edit to replace)" : "");
   if (t === null || t.startsWith("(saved")) return;
   try { t.trim() ? localStorage.setItem("ghToken", t.trim()) : localStorage.removeItem("ghToken"); } catch {}
-  if (!$("#live").classList.contains("hidden")) loadLive();
+  say(""); loadMine();
 };
 
 async function gh(path, opts = {}) {
@@ -362,23 +372,51 @@ async function readJson(file) {
   return (await fetch(file, { cache: "no-cache" })).json();
 }
 
-async function loadLive() {
+async function loadMine() {
   if (!tickers.length) fetch("tickers.json").then(r => r.json()).then(t => tickers = t).catch(() => {});
-  try { holdings = await readJson("holdings.json"); } catch (e) { holdings = holdings || []; if (token()) $("#holdmsg").textContent = "Couldn't load your stocks: " + e.message; }
-  try { signals = await readJson("signals.json"); } catch { signals = signals || null; }
-  if (!token()) $("#holdmsg").textContent = "Tap ⚙️ and add your GitHub token to add stocks and refresh.";
-  renderChips(); renderSignals();
+  try { holdings = await readJson("holdings.json"); } catch (e) { if (token()) say("Couldn't load your stocks: " + e.message); }
+  try { signals = await readJson("signals.json"); } catch {}
+  if (!token()) say("Tap ⚙️ and add your GitHub token to add stocks and refresh.");
+  renderMine(); addLive();
 }
 
-function renderChips() {
-  $("#chips").replaceChildren(...holdings.map(t => {
-    const c = document.createElement("span"), x = document.createElement("button");
-    c.className = "chip"; c.textContent = t;
+const sigFor = t => signals && [...(signals.holdings || []), ...(signals.watchlist || []), ...(signals.scan || [])].find(r => r.ticker === t);
+const pctEl = d => { const b = document.createElement("b"); b.style.color = d >= 0 ? "#4ade80" : "#f87171"; b.textContent = (d >= 0 ? "+" : "") + d.toFixed(1) + "%"; return b; };
+
+function renderMine() {
+  const list = holdings.map(t => {
+    const r = sigFor(t), row = document.createElement("div"), top = document.createElement("div"), x = document.createElement("button");
+    row.className = "hold"; top.className = "t"; top.textContent = t;
     x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + t);
-    x.onclick = () => saveHoldings(holdings.filter(h => h !== t), `Removed ${t}.`);
-    c.appendChild(x); return c;
-  }));
-  if (!holdings.length) $("#chips").textContent = "No stocks yet - search below to add the ones you own.";
+    x.onclick = e => { e.stopPropagation(); if (confirm(`Remove ${t} from your stocks?`)) saveHoldings(holdings.filter(h => h !== t), `Removed ${t}.`); };
+    top.appendChild(x);
+    const sub = document.createElement("div"), badge = document.createElement("span"), why = document.createElement("div");
+    sub.className = "s"; badge.className = "badge"; why.className = "why";
+    badge.textContent = r ? r.action : "NEW"; badge.style.background = COLORS[r?.action] || "#475569";
+    sub.appendChild(badge); if (r) sub.appendChild(pctEl(r.day));
+    why.textContent = r ? `$${r.price.toFixed(2)} · ${r.why}` : "Not analyzed yet - tap Refresh.";
+    row.append(top, sub, why);
+    row.onclick = () => row.classList.toggle("open");
+    return row;
+  });
+  if (!list.length) { const p = document.createElement("div"); p.className = "empty"; p.textContent = "Add the stocks you own with the search bar above."; list.push(p); }
+  $("#minelist").replaceChildren(...list);
+}
+
+// After a refresh, show each morning card's current signal under it.
+function addLive() {
+  if (!signals || !current.endsWith("morning.html")) return;
+  const mins = Math.round((Date.now() - new Date(signals.updated)) / 60000);
+  const ago = mins < 1 ? "just now" : mins < 120 ? mins + " min ago" : Math.round(mins / 60) + " h ago";
+  for (const card of document.querySelectorAll("#report .card")) {
+    card.querySelector(".live")?.remove();
+    const r = sigFor(cardInfo(card).ticker);
+    if (!r) continue;
+    const d = document.createElement("div"), b = document.createElement("b");
+    d.className = "live"; b.textContent = r.action; b.style.color = COLORS[r.action] === "#64748b" ? "#cbd5e1" : COLORS[r.action];
+    d.append(`Now (${ago}): `, b, ` · $${r.price.toFixed(2)} · `, pctEl(r.day));
+    card.appendChild(d);
+  }
 }
 
 $("#search").addEventListener("input", () => {
@@ -386,85 +424,49 @@ $("#search").addEventListener("input", () => {
   if (!q) return $("#results").replaceChildren();
   const hits = tickers.filter(([t, n]) => t.startsWith(Q) || n.toLowerCase().includes(ql))
     .sort((a, b) => (b[0] === Q) - (a[0] === Q) || a[0].length - b[0].length).slice(0, 6);
-  if (TICKER_RE.test(Q) && !hits.some(([t]) => t === Q)) hits.push([Q, "add this ticker"]);
+  if (TICKER_RE.test(Q) && !hits.length) hits.push([Q, "add this ticker (not in the S&P 500 list)"]);
   $("#results").replaceChildren(...hits.map(([t, n]) => {
     const b = document.createElement("button"), s = document.createElement("span");
     b.type = "button"; b.textContent = t; s.textContent = n; b.appendChild(s);
     b.onclick = () => { $("#search").value = ""; $("#results").replaceChildren();
-      if (!holdings.includes(t)) saveHoldings([...holdings, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
+      if (holdings.includes(t)) return say(`${t} is already in your stocks.`);
+      saveHoldings([...holdings, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
     return b;
   }));
 });
 
 async function saveHoldings(next, okMsg) {
-  if (!token()) { $("#holdmsg").textContent = "Tap ⚙️ and add your GitHub token first."; return; }
+  if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
   const prev = holdings;
-  holdings = next; renderChips(); renderSignals();
-  $("#holdmsg").textContent = "Saving…";
+  holdings = next; renderMine(); say("Saving…");
   try {
     if (holdingsSha === null) { try { await readJson("holdings.json"); } catch {} }
     const body = { message: "update holdings", content: btoa(JSON.stringify(next)), ...(holdingsSha ? { sha: holdingsSha } : {}) };
-    const j = await (await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) })).json();
-    holdingsSha = j.content.sha;
-    $("#holdmsg").textContent = okMsg;
+    holdingsSha = (await (await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) })).json()).content.sha;
+    say(okMsg);
   } catch (e) {
-    holdings = prev; renderChips(); renderSignals();
-    $("#holdmsg").textContent = "Couldn't save: " + e.message;
+    holdings = prev; renderMine(); say("Couldn't save: " + e.message);
   }
-}
-
-function signalRow(r) {
-  const row = document.createElement("div"), top = document.createElement("div");
-  row.className = "row"; top.className = "top";
-  const badge = document.createElement("span"), a = document.createElement("a"), name = document.createElement("span"), px = document.createElement("span");
-  badge.className = "badge"; badge.textContent = r.action; badge.style.background = COLORS[r.action] || "#64748b";
-  a.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(r.ticker); a.target = "_blank"; a.rel = "noopener"; a.textContent = r.ticker;
-  name.className = "name"; name.textContent = r.name || "";
-  px.className = "px"; px.textContent = r.price == null ? "" : `$${r.price.toFixed(2)} `;
-  if (r.day != null) { const d = document.createElement("b"); d.style.color = r.day >= 0 ? "#4ade80" : "#f87171";
-    d.textContent = (r.day >= 0 ? "+" : "") + r.day.toFixed(1) + "%"; px.appendChild(d); }
-  top.append(badge, a, name, px);
-  const why = document.createElement("div"); why.className = "why"; why.textContent = r.why;
-  row.append(top, why); return row;
-}
-
-function renderSignals() {
-  const out = [];
-  if (signals) {
-    const mins = Math.round((Date.now() - new Date(signals.updated)) / 60000);
-    const h = document.createElement("h3");
-    h.textContent = `Signals updated ${mins < 1 ? "just now" : mins < 120 ? mins + " min ago" : Math.round(mins / 60) + " h ago"}`;
-    out.push(h);
-  }
-  const mine = holdings.map(t => (signals?.holdings || []).find(r => r.ticker === t) ||
-    { ticker: t, action: "NEW", why: "Not analyzed yet - tap Refresh (very new listings can't be analyzed)." });
-  for (const [title, rows] of [["My Stocks", mine], ["Watchlist", signals?.watchlist || []], ["S&P 500 picks", signals?.scan || []]]) {
-    if (!rows.length) continue;
-    const h = document.createElement("h3"); h.textContent = title; out.push(h, ...rows.map(signalRow));
-  }
-  if (!signals) { const p = document.createElement("p"); p.className = "msg"; p.style.margin = "16px"; p.textContent = "No signals yet - tap Refresh."; out.push(p); }
-  $("#sig").replaceChildren(...out);
 }
 
 $("#refresh").onclick = async () => {
-  if (!token()) { $("#refmsg").textContent = "Tap ⚙️ and add your GitHub token first."; return; }
-  const btn = $("#refresh"), msg = $("#refmsg"), started = Date.now();
-  btn.disabled = true; msg.textContent = "Starting…";
+  if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
+  const btn = $("#refresh"), started = Date.now();
+  btn.disabled = true; say("Starting a fresh analysis…");
   try {
     await gh("/actions/workflows/refresh.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: "main" }) });
     for (let i = 0; i < 40; i++) {  // poll up to ~5 min
       await new Promise(r => setTimeout(r, 8000));
       const run = (await (await gh("/actions/workflows/refresh.yml/runs?per_page=1&event=workflow_dispatch")).json()).workflow_runs[0];
-      if (!run || new Date(run.created_at) < started - 30000) { msg.textContent = "Starting…"; continue; }
-      if (run.status !== "completed") { msg.textContent = `Analyzing fresh prices… (${Math.round((Date.now() - started) / 1000)}s)`; continue; }
+      if (!run || new Date(run.created_at) < started - 30000) continue;
+      if (run.status !== "completed") { say(`Analyzing fresh prices… ${Math.round((Date.now() - started) / 1000)}s`); continue; }
       if (run.conclusion !== "success") throw new Error("the analysis job " + run.conclusion);
-      await loadLive();
-      msg.textContent = "Updated with fresh prices (news is from the last report).";
-      return;
+      await loadMine();
+      return say("Updated: see your stocks on the left and the \"Now\" line on each card (news is from this morning).");
     }
-    msg.textContent = "Still running - check back in a minute.";
+    say("Still running - check back in a minute.");
   } catch (e) {
-    msg.textContent = "Refresh failed: " + e.message;
+    say("Refresh failed: " + e.message);
   } finally { btn.disabled = false; }
 };
 
