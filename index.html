@@ -358,14 +358,19 @@ $("#gear").onclick = () => {
 async function gh(path, opts = {}) {
   const r = await fetch(`https://api.github.com/repos/${REPO}${path}`, { ...opts, cache: "no-store", headers: {
     Accept: "application/vnd.github+json", Authorization: "Bearer " + token(), "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) } });
-  if (!r.ok) throw new Error(r.status === 401 ? "GitHub rejected the token" :
+  if (!r.ok && r.status !== 304) throw new Error(r.status === 401 ? "GitHub rejected the token" :
     [403, 404].includes(r.status) ? "token is missing Contents/Actions access to stock-reports" : "GitHub error " + r.status);
   return r;
 }
 // With a token, read straight from GitHub (instant); without, from the website copy (can lag a few minutes).
-async function readJson(file) {
+const etags = {};
+// onlyIfChanged: ask GitHub "changed since last time?" (unchanged answers are free); returns undefined if not.
+async function readJson(file, onlyIfChanged = false) {
   if (token()) {
-    const j = await (await gh(`/contents/${file}`)).json();
+    const r = await gh(`/contents/${file}`, onlyIfChanged && etags[file] ? { headers: { "If-None-Match": etags[file] } } : {});
+    if (r.status === 304) return undefined;
+    etags[file] = r.headers.get("ETag");
+    const j = await r.json();
     if (file === "holdings.json") holdingsSha = j.sha;
     return JSON.parse(atob(j.content.replace(/\n/g, "")));
   }
@@ -388,7 +393,7 @@ function renderMine() {
     const r = sigFor(t), row = document.createElement("div"), top = document.createElement("div"), x = document.createElement("button");
     row.className = "hold"; top.className = "t"; top.textContent = t;
     x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + t);
-    x.onclick = e => { e.stopPropagation(); if (confirm(`Remove ${t} from your stocks?`)) saveHoldings(holdings.filter(h => h !== t), `Removed ${t}.`); };
+    x.onclick = e => { e.stopPropagation(); if (confirm(`Remove ${t} from your stocks?`)) saveHoldings(l => l.filter(h => h !== t), `Removed ${t}.`); };
     top.appendChild(x);
     const sub = document.createElement("div"), badge = document.createElement("span"), why = document.createElement("div");
     sub.className = "s"; badge.className = "badge"; why.className = "why";
@@ -430,24 +435,51 @@ $("#search").addEventListener("input", () => {
     b.type = "button"; b.textContent = t; s.textContent = n; b.appendChild(s);
     b.onclick = () => { $("#search").value = ""; $("#results").replaceChildren();
       if (holdings.includes(t)) return say(`${t} is already in your stocks.`);
-      saveHoldings([...holdings, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
+      saveHoldings(l => l.includes(t) ? l : [...l, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
     return b;
   }));
 });
 
-async function saveHoldings(next, okMsg) {
+let saving = false;
+async function saveHoldings(change, okMsg) {
   if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
   const prev = holdings;
-  holdings = next; renderMine(); say("Saving…");
+  holdings = change(holdings); renderMine(); say("Saving…");  // show it right away
+  saving = true;
   try {
-    if (holdingsSha === null) { try { await readJson("holdings.json"); } catch {} }
-    const body = { message: "update holdings", content: btoa(JSON.stringify(next)), ...(holdingsSha ? { sha: holdingsSha } : {}) };
-    holdingsSha = (await (await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) })).json()).content.sha;
-    say(okMsg);
+    for (let attempt = 0; ; attempt++) {
+      let latest = [];
+      try { latest = await readJson("holdings.json"); } catch {}  // missing file: start empty
+      const next = change(latest);  // apply this edit on top of whatever the other device saved
+      const body = { message: "update holdings", content: btoa(JSON.stringify(next)), ...(holdingsSha ? { sha: holdingsSha } : {}) };
+      try {
+        const j = await (await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) })).json();
+        holdingsSha = j.content.sha; etags["holdings.json"] = null;
+        holdings = next; renderMine(); return say(okMsg);
+      } catch (e) {
+        if (attempt < 2 && /409|422/.test(e.message)) continue;  // another device saved in between: retry on top of it
+        throw e;
+      }
+    }
   } catch (e) {
     holdings = prev; renderMine(); say("Couldn't save: " + e.message);
-  }
+  } finally { saving = false; }
 }
+
+// Keep devices in sync: while the Morning tab is on screen, check for list/signal changes every 20s and on return.
+async function sync() {
+  if (!token() || saving || document.visibilityState !== "visible" || $("#mine").classList.contains("hidden")) return;
+  try {
+    const [h, sg] = [await readJson("holdings.json", true), await readJson("signals.json", true)];
+    if (h !== undefined && JSON.stringify(h) !== JSON.stringify(holdings) && !saving) {
+      holdings = h; renderMine(); say("Your stocks were updated from another device.");
+    }
+    if (sg !== undefined && sg.updated !== signals?.updated) { signals = sg; renderMine(); addLive(); }
+  } catch {}  // offline or rate-limited: try again next tick
+}
+setInterval(sync, 20000);
+document.addEventListener("visibilitychange", sync);
+window.addEventListener("focus", sync);
 
 $("#refresh").onclick = async () => {
   if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
