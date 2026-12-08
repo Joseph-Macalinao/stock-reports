@@ -39,6 +39,27 @@
   .card .hint { font-size:12px; color:var(--muted); margin-top:6px; }
   .card.open .hint { display:none; }
   .hidden { display:none !important; }
+  /* Live tab */
+  #gear { float:right; background:none; border:0; font-size:20px; line-height:1; padding:0 4px; cursor:pointer; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:12px 16px; padding:14px 16px; }
+  .panel h2 { font-size:15px; margin:0 0 10px; }
+  #chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; background:#1e293b; border-radius:999px; padding:6px 6px 6px 12px; font-weight:600; font-size:14px; }
+  .chip button { background:#334155; color:var(--fg); border:0; border-radius:50%; width:24px; height:24px; font-size:14px; cursor:pointer; }
+  #search { width:100%; background:#0b1120; color:var(--fg); border:1px solid #334155; border-radius:10px; padding:12px; font-size:16px; }
+  #results button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); color:var(--fg); padding:12px 4px; font-size:15px; cursor:pointer; }
+  #results button span { color:var(--muted); margin-left:8px; }
+  .msg { font-size:13px; color:var(--muted); margin-top:8px; min-height:1em; }
+  #refresh { width:100%; background:var(--accent); color:#0b1120; border:0; border-radius:10px; padding:14px; font-size:16px; font-weight:700; cursor:pointer; }
+  #refresh:disabled { opacity:.6; }
+  #sig h3 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:20px 16px 6px; }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:10px; margin:6px 16px; padding:10px 12px; }
+  .row .top { display:flex; align-items:center; gap:8px; }
+  .row .badge { color:#fff; font-size:11px; font-weight:700; padding:3px 8px; border-radius:4px; }
+  .row a { color:var(--accent); font-weight:700; text-decoration:none; }
+  .row .name { color:var(--muted); font-size:13px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .px { font-size:14px; text-align:right; white-space:nowrap; }
+  .row .why { font-size:13px; color:#cbd5e1; margin-top:4px; }
   /* Robinhood-style chart */
   .chart { float:right; width:112px; margin:0 0 8px 12px; text-align:center; }
   .chart .chg { font-size:12px; font-weight:700; }
@@ -55,10 +76,11 @@
 </head>
 <body>
 <header>
-  <h1>📈 Stock Reports</h1>
+  <h1>📈 Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button></h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="morning" aria-selected="true">Morning</button>
     <button role="tab" data-tab="evening" aria-selected="false">Evening</button>
+    <button role="tab" data-tab="live" aria-selected="false">Live</button>
     <button role="tab" data-tab="history" aria-selected="false">History</button>
   </nav>
 </header>
@@ -73,6 +95,20 @@
   <div id="status">Loading…</div>
   <div id="report"></div>
   <div id="history" class="hidden"></div>
+  <div id="live" class="hidden">
+    <section class="panel">
+      <h2>My Stocks</h2>
+      <div id="chips"></div>
+      <input id="search" type="search" autocomplete="off" placeholder="Search to add a stock you own" aria-label="Search stocks to add">
+      <div id="results"></div>
+      <div id="holdmsg" class="msg" role="status"></div>
+    </section>
+    <section class="panel">
+      <button id="refresh" type="button">↻ Refresh analysis</button>
+      <div id="refmsg" class="msg" role="status"></div>
+    </section>
+    <div id="sig"></div>
+  </div>
 </main>
 <form id="ask">
   <input id="q" type="text" enterkeyhint="send" autocomplete="off" aria-label="Ask about a stock"
@@ -241,10 +277,12 @@ function label(f) {
 
 function tab(name) {
   document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
-  const isHist = name === "history";
+  const isHist = name === "history", isLive = name === "live";
   $("#history").classList.toggle("hidden", !isHist);
-  $("#filters").classList.toggle("hidden", isHist);
-  $("#report").classList.toggle("hidden", isHist);
+  $("#live").classList.toggle("hidden", !isLive);
+  $("#filters").classList.toggle("hidden", isHist || isLive);
+  $("#report").classList.toggle("hidden", isHist || isLive);
+  if (isLive) { $("#status").classList.add("hidden"); loadLive(); return; }
   if (isHist) {
     $("#status").classList.add("hidden");
     $("#history").replaceChildren(...reports.map(f => {
@@ -291,6 +329,144 @@ ${context || "(no matching stocks in today's report)"}
 Please check the latest price and news with web search, then answer plainly: what to do, a sensible holding period, and the main risks. Keep it short.`;
   window.open("https://claude.ai/new?q=" + encodeURIComponent(prompt), "_blank", "noopener");
 });
+
+// ---- Live tab: holdings + on-demand refresh, through GitHub's API with a token kept only on this device ----
+const REPO = "Joseph-Macalinao/stock-reports";
+const COLORS = { BUY: "#16a34a", SELL: "#dc2626", HOLD: "#64748b", AVOID: "#d97706" };
+const TICKER_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
+let holdings = [], holdingsSha = null, tickers = [], signals = null;
+
+const token = () => { try { return localStorage.getItem("ghToken") || ""; } catch { return ""; } };
+$("#gear").onclick = () => {
+  const t = prompt("Paste your GitHub token (fine-grained, stock-reports repo only: Contents + Actions read/write). " +
+                   "It stays on this device. Leave empty to remove it.", token() ? "(saved - edit to replace)" : "");
+  if (t === null || t.startsWith("(saved")) return;
+  try { t.trim() ? localStorage.setItem("ghToken", t.trim()) : localStorage.removeItem("ghToken"); } catch {}
+  if (!$("#live").classList.contains("hidden")) loadLive();
+};
+
+async function gh(path, opts = {}) {
+  const r = await fetch(`https://api.github.com/repos/${REPO}${path}`, { ...opts, cache: "no-store", headers: {
+    Accept: "application/vnd.github+json", Authorization: "Bearer " + token(), "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) } });
+  if (!r.ok) throw new Error(r.status === 401 ? "GitHub rejected the token" :
+    [403, 404].includes(r.status) ? "token is missing Contents/Actions access to stock-reports" : "GitHub error " + r.status);
+  return r;
+}
+// With a token, read straight from GitHub (instant); without, from the website copy (can lag a few minutes).
+async function readJson(file) {
+  if (token()) {
+    const j = await (await gh(`/contents/${file}`)).json();
+    if (file === "holdings.json") holdingsSha = j.sha;
+    return JSON.parse(atob(j.content.replace(/\n/g, "")));
+  }
+  return (await fetch(file, { cache: "no-cache" })).json();
+}
+
+async function loadLive() {
+  if (!tickers.length) fetch("tickers.json").then(r => r.json()).then(t => tickers = t).catch(() => {});
+  try { holdings = await readJson("holdings.json"); } catch (e) { holdings = holdings || []; if (token()) $("#holdmsg").textContent = "Couldn't load your stocks: " + e.message; }
+  try { signals = await readJson("signals.json"); } catch { signals = signals || null; }
+  if (!token()) $("#holdmsg").textContent = "Tap ⚙️ and add your GitHub token to add stocks and refresh.";
+  renderChips(); renderSignals();
+}
+
+function renderChips() {
+  $("#chips").replaceChildren(...holdings.map(t => {
+    const c = document.createElement("span"), x = document.createElement("button");
+    c.className = "chip"; c.textContent = t;
+    x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + t);
+    x.onclick = () => saveHoldings(holdings.filter(h => h !== t), `Removed ${t}.`);
+    c.appendChild(x); return c;
+  }));
+  if (!holdings.length) $("#chips").textContent = "No stocks yet - search below to add the ones you own.";
+}
+
+$("#search").addEventListener("input", () => {
+  const q = $("#search").value.trim(), Q = q.toUpperCase(), ql = q.toLowerCase();
+  if (!q) return $("#results").replaceChildren();
+  const hits = tickers.filter(([t, n]) => t.startsWith(Q) || n.toLowerCase().includes(ql))
+    .sort((a, b) => (b[0] === Q) - (a[0] === Q) || a[0].length - b[0].length).slice(0, 6);
+  if (TICKER_RE.test(Q) && !hits.some(([t]) => t === Q)) hits.push([Q, "add this ticker"]);
+  $("#results").replaceChildren(...hits.map(([t, n]) => {
+    const b = document.createElement("button"), s = document.createElement("span");
+    b.type = "button"; b.textContent = t; s.textContent = n; b.appendChild(s);
+    b.onclick = () => { $("#search").value = ""; $("#results").replaceChildren();
+      if (!holdings.includes(t)) saveHoldings([...holdings, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
+    return b;
+  }));
+});
+
+async function saveHoldings(next, okMsg) {
+  if (!token()) { $("#holdmsg").textContent = "Tap ⚙️ and add your GitHub token first."; return; }
+  const prev = holdings;
+  holdings = next; renderChips(); renderSignals();
+  $("#holdmsg").textContent = "Saving…";
+  try {
+    if (holdingsSha === null) { try { await readJson("holdings.json"); } catch {} }
+    const body = { message: "update holdings", content: btoa(JSON.stringify(next)), ...(holdingsSha ? { sha: holdingsSha } : {}) };
+    const j = await (await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) })).json();
+    holdingsSha = j.content.sha;
+    $("#holdmsg").textContent = okMsg;
+  } catch (e) {
+    holdings = prev; renderChips(); renderSignals();
+    $("#holdmsg").textContent = "Couldn't save: " + e.message;
+  }
+}
+
+function signalRow(r) {
+  const row = document.createElement("div"), top = document.createElement("div");
+  row.className = "row"; top.className = "top";
+  const badge = document.createElement("span"), a = document.createElement("a"), name = document.createElement("span"), px = document.createElement("span");
+  badge.className = "badge"; badge.textContent = r.action; badge.style.background = COLORS[r.action] || "#64748b";
+  a.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(r.ticker); a.target = "_blank"; a.rel = "noopener"; a.textContent = r.ticker;
+  name.className = "name"; name.textContent = r.name || "";
+  px.className = "px"; px.textContent = r.price == null ? "" : `$${r.price.toFixed(2)} `;
+  if (r.day != null) { const d = document.createElement("b"); d.style.color = r.day >= 0 ? "#4ade80" : "#f87171";
+    d.textContent = (r.day >= 0 ? "+" : "") + r.day.toFixed(1) + "%"; px.appendChild(d); }
+  top.append(badge, a, name, px);
+  const why = document.createElement("div"); why.className = "why"; why.textContent = r.why;
+  row.append(top, why); return row;
+}
+
+function renderSignals() {
+  const out = [];
+  if (signals) {
+    const mins = Math.round((Date.now() - new Date(signals.updated)) / 60000);
+    const h = document.createElement("h3");
+    h.textContent = `Signals updated ${mins < 1 ? "just now" : mins < 120 ? mins + " min ago" : Math.round(mins / 60) + " h ago"}`;
+    out.push(h);
+  }
+  const mine = holdings.map(t => (signals?.holdings || []).find(r => r.ticker === t) ||
+    { ticker: t, action: "NEW", why: "Not analyzed yet - tap Refresh (very new listings can't be analyzed)." });
+  for (const [title, rows] of [["My Stocks", mine], ["Watchlist", signals?.watchlist || []], ["S&P 500 picks", signals?.scan || []]]) {
+    if (!rows.length) continue;
+    const h = document.createElement("h3"); h.textContent = title; out.push(h, ...rows.map(signalRow));
+  }
+  if (!signals) { const p = document.createElement("p"); p.className = "msg"; p.style.margin = "16px"; p.textContent = "No signals yet - tap Refresh."; out.push(p); }
+  $("#sig").replaceChildren(...out);
+}
+
+$("#refresh").onclick = async () => {
+  if (!token()) { $("#refmsg").textContent = "Tap ⚙️ and add your GitHub token first."; return; }
+  const btn = $("#refresh"), msg = $("#refmsg"), started = Date.now();
+  btn.disabled = true; msg.textContent = "Starting…";
+  try {
+    await gh("/actions/workflows/refresh.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: "main" }) });
+    for (let i = 0; i < 40; i++) {  // poll up to ~5 min
+      await new Promise(r => setTimeout(r, 8000));
+      const run = (await (await gh("/actions/workflows/refresh.yml/runs?per_page=1&event=workflow_dispatch")).json()).workflow_runs[0];
+      if (!run || new Date(run.created_at) < started - 30000) { msg.textContent = "Starting…"; continue; }
+      if (run.status !== "completed") { msg.textContent = `Analyzing fresh prices… (${Math.round((Date.now() - started) / 1000)}s)`; continue; }
+      if (run.conclusion !== "success") throw new Error("the analysis job " + run.conclusion);
+      await loadLive();
+      msg.textContent = "Updated with fresh prices (news is from the last report).";
+      return;
+    }
+    msg.textContent = "Still running - check back in a minute.";
+  } catch (e) {
+    msg.textContent = "Refresh failed: " + e.message;
+  } finally { btn.disabled = false; }
+};
 
 (async () => {
   try {

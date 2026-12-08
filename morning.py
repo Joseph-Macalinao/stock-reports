@@ -1,0 +1,427 @@
+"""Stock briefing data: BUY / SELL / HOLD signals, S&P 500 scan, news, and pick tracking.
+
+Run:  python3 morning.py            morning report (watchlist + S&P 500 scan + news + past pick results)
+      python3 morning.py --evening  end-of-day report (today's moves + why, from headlines)
+      python3 morning.py NVDA TSLA  morning report for custom tickers
+      python3 morning.py --test     self-check
+
+Not financial advice. These are mechanical signals, not predictions.
+"""
+import csv
+import datetime as dt
+import io
+import json
+import os
+import re
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+import yfinance as yf
+
+# Edit this list to the companies you care about.
+WATCHLIST = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "JPM", "V",
+             "UNH", "XOM", "COST", "WMT", "LLY", "AMD", "NFLX", "DIS", "KO", "SPY"]
+
+FEEDS = {
+    "WORLD": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "US": "https://news.google.com/rss/headlines/section/topic/NATION?hl=en-US&gl=US&ceid=US:en",
+    "BUSINESS": "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
+}
+SP500_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SP500_CACHE = os.path.join(HERE, "sp500.csv")
+PICKS = os.path.join(HERE, "picks.csv")
+SCAN_TOP = 8  # how many S&P 500 buys/sells to show
+# Phone-app files. Locally they live in ./site; in the GitHub cloud refresh this script runs from the site repo itself.
+SITE = os.path.join(HERE, "site") if os.path.isdir(os.path.join(HERE, "site")) else HERE
+CHARTS = os.path.join(SITE, "charts.json")      # 1y closes per ticker for the graphs
+HOLDINGS = os.path.join(SITE, "holdings.json")  # tickers the user owns, edited from the phone app
+SIGNALS = os.path.join(SITE, "signals.json")    # latest buy/sell/hold for the app's Live tab
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+
+
+def load_holdings():
+    """Tickers from holdings.json. It's written from the phone (untrusted): keep only valid-looking symbols."""
+    try:
+        with open(HOLDINGS) as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for t in raw if isinstance(raw, list) else []:
+        t = str(t).strip().upper().replace(".", "-")
+        if TICKER_RE.match(t) and t not in out:
+            out.append(t)
+    return out[:50]
+
+
+def rsi(closes, n=14):
+    """Wilder's RSI of the last bar."""
+    d = closes.diff().dropna()
+    gain = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean().iloc[-1]
+    loss = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean().iloc[-1]
+    return 100.0 if loss == 0 else 100 - 100 / (1 + gain / loss)
+
+
+def signal(price, sma50, sma200, r):
+    """Buy pullbacks in uptrends, sell weakness in downtrends or overheated moves."""
+    if price > sma200 and sma50 > sma200 and r < 40:
+        return "BUY", "uptrend + pullback (RSI low)"
+    if r > 75:
+        return "SELL", "overbought (RSI > 75) - consider trimming"
+    if price < sma200 and sma50 < sma200 and r > 55:
+        return "SELL", "downtrend + bounce - exit into strength"
+    if price < sma200 and sma50 < sma200:
+        return "AVOID", "downtrend"
+    return "HOLD", "no edge"
+
+
+def sp500():
+    """{ticker: (name, sector)}; falls back to the last saved copy if the download fails."""
+    try:
+        text = urllib.request.urlopen(SP500_URL, timeout=20).read().decode()
+        with open(SP500_CACHE, "w") as f:
+            f.write(text)
+    except Exception:
+        with open(SP500_CACHE) as f:
+            text = f.read()
+    return {r["Symbol"].replace(".", "-"): (r["Security"], r["GICS Sector"])
+            for r in csv.DictReader(io.StringIO(text))}
+
+
+def closes(data, t):
+    try:
+        c = data[t]["Close"].dropna()
+        return c if len(c) else None
+    except KeyError:
+        return None
+
+
+def analyze(data, tickers):
+    rows = []
+    for t in tickers:
+        c = closes(data, t)
+        if c is None or len(c) < 200:
+            continue
+        price, sma50, sma200, r = c.iloc[-1], c.tail(50).mean(), c.tail(200).mean(), rsi(c)
+        action, why = signal(price, sma50, sma200, r)
+        rows.append((action, t, price, (price / c.iloc[-2] - 1) * 100, (price / c.iloc[-22] - 1) * 100, r, why))
+    order = {"BUY": 0, "SELL": 1, "HOLD": 2, "AVOID": 3}
+    return sorted(rows, key=lambda x: (order[x[0]], x[5]))
+
+
+def print_table(rows, names=None):
+    print(f"{'ACTION':6} {'TICKER':6} {'PRICE':>9} {'1D%':>6} {'1M%':>6} {'RSI':>5}  WHY")
+    for a, t, p, d1, m1, r, why in rows:
+        name = f" [{names[t][0]}, {names[t][1]}]" if names and t in names else ""
+        print(f"{a:6} {t:6} {p:9.2f} {d1:6.1f} {m1:6.1f} {r:5.0f}  {why}{name}")
+
+
+def headlines(url, n=5):
+    """Top n titles from an RSS feed; a dead feed shouldn't kill the report."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        root = ET.fromstring(urllib.request.urlopen(req, timeout=15).read())
+        return [i.findtext("title") for i in root.iter("item")][:n]
+    except Exception as e:
+        return [f"(feed unavailable: {e})"]
+
+
+def ticker_news(t, n=3):
+    try:
+        return [x["content"]["title"] for x in yf.Ticker(t).news[:n]]
+    except Exception:
+        return []
+
+
+def print_news(tickers_with_label):
+    for name, url in FEEDS.items():
+        print(f"\n== {name} NEWS ==")
+        for h in headlines(url):
+            print(f"  - {h}")
+    for t, label in tickers_with_label:
+        print(f"\n== {t} ({label}) headlines ==")
+        for h in ticker_news(t) or ["(none found)"]:
+            print(f"  - {h}")
+
+
+def load_picks():
+    if not os.path.exists(PICKS):
+        return []
+    with open(PICKS) as f:
+        return list(csv.DictReader(f))
+
+
+def save_picks(today, picks):
+    """Replace today's rows so re-running the same day doesn't double-count."""
+    rows = [r for r in load_picks() if r["date"] != today]
+    rows += [{"date": today, "ticker": t, "action": a, "price": f"{p:.2f}"} for a, t, p in picks]
+    with open(PICKS, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["date", "ticker", "action", "price"])
+        w.writeheader()
+        w.writerows(rows)
+
+
+def pick_return(action, then, now):
+    """% gained by following the pick: a SELL 'wins' when the price falls."""
+    change = (now / then - 1) * 100
+    return change if action == "BUY" else -change
+
+
+def print_track_record(data, today, days=30):
+    cutoff = (dt.date.fromisoformat(today) - dt.timedelta(days=days)).isoformat()
+    past = [r for r in load_picks() if cutoff <= r["date"] < today]
+    print(f"\n== PAST PICKS (last {days} days, before today) ==")
+    if not past:
+        print("  (no history yet - results appear from tomorrow on)")
+        return
+    results = []
+    for r in past:
+        c = closes(data, r["ticker"])
+        if c is None:
+            continue
+        ret = pick_return(r["action"], float(r["price"]), c.iloc[-1])
+        results.append(ret)
+        print(f"  {r['date']} {r['action']:4} {r['ticker']:6} at {float(r['price']):9.2f} -> now {c.iloc[-1]:9.2f}  "
+              f"result {ret:+.1f}%")
+    if results:
+        wins = sum(x > 0 for x in results)
+        print(f"  SUMMARY: {wins}/{len(results)} picks right ({wins / len(results):.0%}), "
+              f"average result {sum(results) / len(results):+.1f}%")
+
+
+def save_charts(data, tickers):
+    """Merge each ticker's last year of closes into charts.json (one entry per ticker, newest wins)."""
+    try:
+        with open(CHARTS) as f:
+            charts = json.load(f)
+    except (OSError, ValueError):
+        charts = {}
+    tickers = sorted(set(tickers))
+    try:  # hourly prices so the 1-week chart is smooth; charts still work without them
+        hourly = yf.download(tickers, period="5d", interval="1h", auto_adjust=True, progress=False, group_by="ticker")
+    except Exception:
+        hourly = {}
+    for t in tickers:
+        c = closes(data, t)
+        if c is not None and len(c) > 1:
+            charts[t] = {"date": str(c.index[-1].date()), "close": [round(float(x), 2) for x in c.tail(252)]}
+            w = closes(hourly, t)
+            if w is not None and len(w) > 1:
+                charts[t]["week"] = [round(float(x), 2) for x in w]
+    os.makedirs(os.path.dirname(CHARTS), exist_ok=True)
+    with open(CHARTS, "w") as f:
+        json.dump(charts, f, separators=(",", ":"))
+
+
+ALERT_PCT = 7.0         # any pick in the last 30 days this far up/down since picked
+ALERT_RECENT_PCT = 4.0  # yesterday's picks: lower bar, catches sharp moves early
+
+
+def pick_alerts(picks, price_now, today, days=30):
+    """Picks that went extremely right or wrong. One entry per (ticker, action), judged from its first pick.
+
+    picks: rows from picks.csv; price_now: {ticker: latest price}. Returns [(row, result%, reason)].
+    """
+    cutoff = (dt.date.fromisoformat(today) - dt.timedelta(days=days)).isoformat()
+    first = {}
+    for r in sorted(picks, key=lambda r: r["date"]):
+        if cutoff <= r["date"] < today and r["ticker"] in price_now:
+            first.setdefault((r["ticker"], r["action"]), r)
+    last_day = max((r["date"] for r in first.values()), default=None)  # most recent earlier pick day
+    out = []
+    for r in first.values():
+        ret = pick_return(r["action"], float(r["price"]), price_now[r["ticker"]])
+        if abs(ret) >= ALERT_PCT:
+            out.append((r, ret, f"{ret:+.1f}% since picked on {r['date']}"))
+        elif r["date"] == last_day and abs(ret) >= ALERT_RECENT_PCT:
+            out.append((r, ret, f"{ret:+.1f}% since yesterday's pick"))
+    return sorted(out, key=lambda x: -abs(x[1]))
+
+
+def print_alerts(data, today, include_today=False):
+    picks = load_picks()
+    if include_today:  # evening: this morning's picks count as the most recent
+        today = (dt.date.fromisoformat(today) + dt.timedelta(days=1)).isoformat()
+    now = {}
+    for t in {r["ticker"] for r in picks}:
+        c = closes(data, t)
+        if c is not None:
+            now[t] = float(c.iloc[-1])
+    alerts = pick_alerts(picks, now, today)
+    print(f"\n== PICK ALERTS (picks up/down {ALERT_PCT:.0f}%+, or {ALERT_RECENT_PCT:.0f}%+ for the latest picks) ==")
+    if not alerts:
+        print("  (none - no extreme moves; do not invent alerts)")
+    for r, ret, why in alerts:
+        verdict = "BIG WIN" if ret > 0 else "BIG LOSS"
+        print(f"  {verdict}: {r['action']} {r['ticker']} at {float(r['price']):.2f} -> {now[r['ticker']]:.2f}  ({why})")
+    return alerts
+
+
+def download(tickers, period):
+    return yf.download(sorted(set(tickers)), period=period, auto_adjust=True, progress=False,
+                       group_by="ticker", threads=True)
+
+
+def scan_sp500(data, names, exclude):
+    scan = [r for r in analyze(data, list(names)) if r[1] not in exclude]
+    buys = sorted([r for r in scan if r[0] == "BUY"], key=lambda r: r[5])[:SCAN_TOP]  # most oversold first
+    sells = sorted([r for r in scan if r[0] == "SELL"], key=lambda r: -r[5])[:SCAN_TOP]  # most overbought first
+    return buys, sells, sum(r[0] == "BUY" for r in scan), sum(r[0] == "SELL" for r in scan)
+
+
+def morning(watchlist):
+    names = sp500()
+    today = dt.date.today().isoformat()
+    past = {r["ticker"] for r in load_picks()}
+    holdings = load_holdings()
+    data = download(list(names) + watchlist + holdings + list(past), "1y")
+
+    print("== YOUR HOLDINGS (stocks the user owns: advise hold / add / trim / sell for each) ==")
+    hold_rows = analyze(data, holdings)
+    print_table(hold_rows, names) if hold_rows else print("  (none added yet)")
+    for t in set(holdings) - {r[1] for r in hold_rows}:
+        print(f"  {t}: not enough price history for signals (new listing or unknown ticker)")
+
+    print("\n== YOUR WATCHLIST ==")
+    watch_rows = analyze(data, watchlist)
+    print_table(watch_rows, names)
+
+    buys, sells, nb, ns = scan_sp500(data, names, watchlist)
+    print(f"\n== S&P 500 SCAN (top {SCAN_TOP} buys / sells outside your watchlist, {nb} BUY and {ns} SELL signals total) ==")
+    print_table(buys + sells, names)
+
+    picks = [r for r in watch_rows + buys + sells if r[0] in ("BUY", "SELL")]
+    print_alerts(data, today)
+    print_track_record(data, today)
+    save_picks(today, [(a, t, p) for a, t, p, *_ in picks])
+    save_charts(data, watchlist + holdings + [t for _, t, *_ in picks])
+    pick_set = {t for _, t, *_ in picks}
+    print_news([(t, "HOLDING") for t in holdings if t not in pick_set] + [(t, a) for a, t, *_ in picks])
+    print("\nSignals use the last close. Not financial advice - check news/earnings before acting.")
+
+
+def evening(watchlist):
+    names = sp500()
+    today = dt.date.today().isoformat()
+    holdings = load_holdings()
+    data = download(list(names) + watchlist + holdings + [r["ticker"] for r in load_picks()], "1y")  # 1y for the charts
+
+    def day_moves(tickers):
+        out = []
+        for t in tickers:
+            c = closes(data, t)
+            if c is not None and len(c) >= 2:
+                out.append((t, c.iloc[-1], (c.iloc[-1] / c.iloc[-2] - 1) * 100))
+        return out
+
+    last = closes(data, "SPY")
+    print(f"== CLOSE OF {last.index[-1].date() if last is not None else today} ==")
+    print("\n== YOUR HOLDINGS TODAY (stocks the user owns: how they did, why, and hold / add / trim / sell) ==")
+    hold_moves = sorted(day_moves(holdings), key=lambda x: -abs(x[2]))
+    for t, p, ch in hold_moves:
+        sig = analyze(data, [t])
+        print(f"  {t:6} {p:9.2f} {ch:+6.1f}%  signal {sig[0][0] + ' (' + sig[0][6] + ')' if sig else 'n/a'}  {names.get(t, ('',))[0]}")
+    if not holdings:
+        print("  (none added yet)")
+    print("\n== YOUR WATCHLIST TODAY (biggest moves first) ==")
+    watch = sorted(day_moves(watchlist), key=lambda x: -abs(x[2]))
+    for t, p, ch in watch:
+        print(f"  {t:6} {p:9.2f} {ch:+6.1f}%  {names.get(t, ('',))[0]}")
+    sp = sorted(day_moves([t for t in names if t not in watchlist]), key=lambda x: x[2])
+    print("\n== S&P 500 BIGGEST LOSERS ==")
+    for t, p, ch in sp[:5]:
+        print(f"  {t:6} {p:9.2f} {ch:+6.1f}%  {names[t][0]} ({names[t][1]})")
+    print("\n== S&P 500 BIGGEST GAINERS ==")
+    for t, p, ch in sp[::-1][:5]:
+        print(f"  {t:6} {p:9.2f} {ch:+6.1f}%  {names[t][0]} ({names[t][1]})")
+
+    print_alerts(data, today, include_today=True)
+    print("\n== TODAY'S PICKS SO FAR ==")
+    todays = [r for r in load_picks() if r["date"] == today]
+    for r in todays:
+        c = closes(data, r["ticker"])
+        if c is not None:
+            print(f"  {r['action']:4} {r['ticker']:6} picked at {float(r['price']):.2f} (prior close) -> "
+                  f"{c.iloc[-1]:.2f}  result {pick_return(r['action'], float(r['price']), c.iloc[-1]):+.1f}%")
+    if not todays:
+        print("  (no picks logged this morning)")
+
+    # Explain the movers: any watchlist stock moving 2%+, plus top 3 S&P losers and gainers.
+    movers = [(t, f"{ch:+.1f}%") for t, _, ch in watch if abs(ch) >= 2][:6]
+    movers += [(t, f"{ch:+.1f}%") for t, _, ch in sp[:3] + sp[::-1][:3]]
+    save_charts(data, watchlist + holdings + [t for t, _, _ in sp[:5] + sp[::-1][:5]])
+    seen = {t for t, _ in movers}
+    print_news([(t, f"HOLDING {ch:+.1f}%") for t, _, ch in hold_moves if t not in seen] + movers)
+
+
+def signals_json(watchlist):
+    """Fresh buy/sell/hold for the app's Live tab (no news). Run by the app's Refresh button in GitHub's cloud."""
+    names = sp500()
+    holdings = load_holdings()
+    data = download(list(names) + watchlist + holdings, "1y")
+    buys, sells, _, _ = scan_sp500(data, names, watchlist + holdings)
+    row = lambda r: {"ticker": r[1], "action": r[0], "price": round(float(r[2]), 2), "day": round(float(r[3]), 2),
+                     "month": round(float(r[4]), 2), "rsi": round(float(r[5])), "why": r[6],
+                     "name": names.get(r[1], ("",))[0]}
+    out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+           "holdings": [row(r) for r in analyze(data, holdings)],
+           "watchlist": [row(r) for r in analyze(data, watchlist)],
+           "scan": [row(r) for r in buys + sells]}
+    with open(SIGNALS, "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+    with open(os.path.join(SITE, "tickers.json"), "w") as f:  # for the app's search box
+        json.dump(sorted([t, n] for t, (n, _) in names.items()), f, separators=(",", ":"))
+    print(f"wrote {SIGNALS}: {len(out['holdings'])} holdings, {len(out['watchlist'])} watchlist, {len(out['scan'])} scan")
+
+
+def _test():
+    import pandas as pd
+    assert rsi(pd.Series(range(1, 50), dtype=float)) == 100  # only gains
+    assert rsi(pd.Series(range(50, 1, -1), dtype=float)) < 1  # only losses
+    assert signal(110, 105, 100, 30)[0] == "BUY"
+    assert signal(110, 105, 100, 80)[0] == "SELL"
+    assert signal(90, 95, 100, 60)[0] == "SELL"
+    assert signal(90, 95, 100, 45)[0] == "AVOID"
+    assert signal(110, 105, 100, 50)[0] == "HOLD"
+    assert round(pick_return("BUY", 100, 110), 6) == 10 and round(pick_return("SELL", 100, 110), 6) == -10
+    rows = [{"date": "2026-01-01", "ticker": "AAA", "action": "BUY", "price": "100"},   # first pick of AAA
+            {"date": "2026-01-05", "ticker": "AAA", "action": "BUY", "price": "120"},   # repeat: ignored
+            {"date": "2026-01-05", "ticker": "BBB", "action": "SELL", "price": "100"},  # yesterday, +5% for SELL
+            {"date": "2026-01-01", "ticker": "CCC", "action": "BUY", "price": "100"},   # +3%: no alert
+            {"date": "2026-01-06", "ticker": "DDD", "action": "BUY", "price": "100"}]   # today: excluded
+    got = {r["ticker"]: round(ret, 1) for r, ret, _ in
+           pick_alerts(rows, {"AAA": 110, "BBB": 95, "CCC": 103, "DDD": 50}, "2026-01-06")}
+    assert got == {"AAA": 10.0, "BBB": 5.0}, got
+    global HOLDINGS
+    HOLDINGS, real_h = os.path.join(HERE, "_test_holdings.json"), HOLDINGS
+    try:
+        with open(HOLDINGS, "w") as f:
+            json.dump(["aapl", "brk.b", "AAPL", "<script>", "", 5, "TOOLONGTICKER1"], f)
+        assert load_holdings() == ["AAPL", "BRK-B"], load_holdings()
+    finally:
+        os.remove(HOLDINGS)
+        HOLDINGS = real_h
+    global PICKS
+    PICKS, real = os.path.join(HERE, "_test_picks.csv"), PICKS
+    try:
+        save_picks("2026-01-01", [("BUY", "AAA", 1.0)])
+        save_picks("2026-01-01", [("SELL", "BBB", 2.0)])  # same day replaces
+        save_picks("2026-01-02", [("BUY", "CCC", 3.0)])
+        assert [r["ticker"] for r in load_picks()] == ["BBB", "CCC"]
+    finally:
+        os.remove(PICKS)
+        PICKS = real
+    print("ok")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args == ["--test"]:
+        _test()
+    elif args == ["--evening"]:
+        evening(WATCHLIST)
+    elif args == ["--json"]:
+        signals_json(WATCHLIST)
+    else:
+        morning([a.upper() for a in args] or WATCHLIST)
