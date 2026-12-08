@@ -63,17 +63,45 @@ def rsi(closes, n=14):
     return 100.0 if loss == 0 else 100 - 100 / (1 + gain / loss)
 
 
-def signal(price, sma50, sma200, r):
-    """Buy pullbacks in uptrends, sell weakness in downtrends or overheated moves."""
-    if price > sma200 and sma50 > sma200 and r < 40:
-        return "BUY", "uptrend + pullback (RSI low)"
-    if r > 75:
-        return "SELL", "overbought (RSI > 75) - consider trimming"
-    if price < sma200 and sma50 < sma200 and r > 55:
+def signal(price, sma50, sma200, r, leader=False):
+    """BUY = uptrend + 12-month momentum leader; SELL = bounce inside a downtrend.
+    Chosen by a 5-year backtest (backtest.py): momentum leaders beat the average S&P 500 stock in every year tested,
+    while buying dips had no edge and selling overheated (RSI > 75) stocks was wrong on average."""
+    up = price > sma200 and sma50 > sma200
+    down = price < sma200 and sma50 < sma200
+    if up and leader:
+        return "BUY", "uptrend + 12-month momentum leader"
+    if down and r > 55:
         return "SELL", "downtrend + bounce - exit into strength"
-    if price < sma200 and sma50 < sma200:
+    if r > 75:
+        return "HOLD", "running hot (RSI > 75) - hold, don't chase"
+    if down:
         return "AVOID", "downtrend"
+    if up and r < 40:
+        return "HOLD", "uptrend, pulled back - fine to hold"
     return "HOLD", "no edge"
+
+
+def momentum(c):
+    """12-1 momentum: return from 12 months ago to 1 month ago (skips the most recent month). None if too short."""
+    return float(c.iloc[-22] / c.iloc[-253] - 1) if len(c) >= 253 else None
+
+
+LEADER_PCT = 0.10  # watchlist/holdings: BUY if momentum is in the top 10% of uptrend S&P 500 stocks
+
+
+def momentum_leaders(data, names):
+    """Rank uptrend S&P 500 stocks by 12-1 momentum. Returns ({ticker: momentum}, top-10% threshold, ranked list)."""
+    scores = {}
+    for t in names:
+        c = closes(data, t)
+        if c is None or len(c) < 253:
+            continue
+        if c.iloc[-1] > c.tail(200).mean() and c.tail(50).mean() > c.tail(200).mean():
+            scores[t] = momentum(c)
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    cut = scores[ranked[max(0, int(len(ranked) * LEADER_PCT) - 1)]] if ranked else float("inf")
+    return scores, cut, ranked
 
 
 def sp500():
@@ -97,14 +125,19 @@ def closes(data, t):
         return None
 
 
-def analyze(data, tickers):
+def analyze(data, tickers, leaders=None):
+    """leaders: momentum_leaders() result; a ticker is a leader if its momentum reaches the top-10% cut."""
     rows = []
     for t in tickers:
         c = closes(data, t)
         if c is None or len(c) < 200:
             continue
         price, sma50, sma200, r = c.iloc[-1], c.tail(50).mean(), c.tail(200).mean(), rsi(c)
-        action, why = signal(price, sma50, sma200, r)
+        mom = momentum(c)
+        lead = bool(leaders) and mom is not None and mom >= leaders[1]
+        action, why = signal(price, sma50, sma200, r, lead)
+        if mom is not None and action == "BUY":
+            why += f" ({mom * 100:+.0f}% over the 12 months before last month)"
         rows.append((action, t, price, (price / c.iloc[-2] - 1) * 100, (price / c.iloc[-22] - 1) * 100, r, why))
     order = {"BUY": 0, "SELL": 1, "HOLD": 2, "AVOID": 3}
     return sorted(rows, key=lambda x: (order[x[0]], x[5]))
@@ -263,9 +296,10 @@ def download(tickers, period):
                        group_by="ticker", threads=True)
 
 
-def scan_sp500(data, names, exclude):
-    scan = [r for r in analyze(data, list(names)) if r[1] not in exclude]
-    buys = sorted([r for r in scan if r[0] == "BUY"], key=lambda r: r[5])[:SCAN_TOP]  # most oversold first
+def scan_sp500(data, names, exclude, leaders):
+    scan = [r for r in analyze(data, list(names), leaders) if r[1] not in exclude]
+    rank = {t: i for i, t in enumerate(leaders[2])}
+    buys = sorted([r for r in scan if r[0] == "BUY"], key=lambda r: rank.get(r[1], 1e9))[:SCAN_TOP]  # strongest first
     sells = sorted([r for r in scan if r[0] == "SELL"], key=lambda r: -r[5])[:SCAN_TOP]  # most overbought first
     return buys, sells, sum(r[0] == "BUY" for r in scan), sum(r[0] == "SELL" for r in scan)
 
@@ -275,20 +309,22 @@ def morning(watchlist):
     today = dt.date.today().isoformat()
     past = {r["ticker"] for r in load_picks()}
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings + list(past), "1y")
+    data = download(list(names) + watchlist + holdings + list(past), "2y")  # 2y: momentum needs 13 months
+    leaders = momentum_leaders(data, names)
 
     print("== YOUR HOLDINGS (stocks the user owns: advise hold / add / trim / sell for each) ==")
-    hold_rows = analyze(data, holdings)
+    hold_rows = analyze(data, holdings, leaders)
     print_table(hold_rows, names) if hold_rows else print("  (none added yet)")
     for t in set(holdings) - {r[1] for r in hold_rows}:
         print(f"  {t}: not enough price history for signals (new listing or unknown ticker)")
 
     print("\n== YOUR WATCHLIST ==")
-    watch_rows = analyze(data, watchlist)
+    watch_rows = analyze(data, watchlist, leaders)
     print_table(watch_rows, names)
 
-    buys, sells, nb, ns = scan_sp500(data, names, watchlist)
-    print(f"\n== S&P 500 SCAN (top {SCAN_TOP} buys / sells outside your watchlist, {nb} BUY and {ns} SELL signals total) ==")
+    buys, sells, nb, ns = scan_sp500(data, names, watchlist, leaders)
+    print(f"\n== S&P 500 SCAN (BUY = top {SCAN_TOP} 12-month momentum leaders in an uptrend; SELL = downtrend bounces; "
+          f"outside your watchlist, {nb} BUY and {ns} SELL signals total) ==")
     print_table(buys + sells, names)
 
     picks = [r for r in watch_rows + buys + sells if r[0] in ("BUY", "SELL")]
@@ -305,7 +341,8 @@ def evening(watchlist):
     names = sp500()
     today = dt.date.today().isoformat()
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings + [r["ticker"] for r in load_picks()], "1y")  # 1y for the charts
+    data = download(list(names) + watchlist + holdings + [r["ticker"] for r in load_picks()], "2y")  # momentum + charts
+    leaders = momentum_leaders(data, names)
 
     def day_moves(tickers):
         out = []
@@ -320,7 +357,7 @@ def evening(watchlist):
     print("\n== YOUR HOLDINGS TODAY (stocks the user owns: how they did, why, and hold / add / trim / sell) ==")
     hold_moves = sorted(day_moves(holdings), key=lambda x: -abs(x[2]))
     for t, p, ch in hold_moves:
-        sig = analyze(data, [t])
+        sig = analyze(data, [t], leaders)
         print(f"  {t:6} {p:9.2f} {ch:+6.1f}%  signal {sig[0][0] + ' (' + sig[0][6] + ')' if sig else 'n/a'}  {names.get(t, ('',))[0]}")
     if not holdings:
         print("  (none added yet)")
@@ -405,14 +442,15 @@ def signals_json(watchlist):
     """Fresh buy/sell/hold for the app's Live tab (no news). Run by the app's Refresh button in GitHub's cloud."""
     names = sp500()
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings, "1y")
-    buys, sells, _, _ = scan_sp500(data, names, watchlist + holdings)
+    data = download(list(names) + watchlist + holdings, "2y")
+    leaders = momentum_leaders(data, names)
+    buys, sells, _, _ = scan_sp500(data, names, watchlist + holdings, leaders)
     row = lambda r: {"ticker": r[1], "action": r[0], "price": round(float(r[2]), 2), "day": round(float(r[3]), 2),
                      "month": round(float(r[4]), 2), "rsi": round(float(r[5])), "why": r[6],
                      "name": names.get(r[1], ("",))[0]}
     out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-           "holdings": [row(r) for r in analyze(data, holdings)],
-           "watchlist": [row(r) for r in analyze(data, watchlist)],
+           "holdings": [row(r) for r in analyze(data, holdings, leaders)],
+           "watchlist": [row(r) for r in analyze(data, watchlist, leaders)],
            "scan": [row(r) for r in buys + sells]}
     with open(SIGNALS, "w") as f:
         json.dump(out, f, separators=(",", ":"))
@@ -425,8 +463,14 @@ def _test():
     import pandas as pd
     assert rsi(pd.Series(range(1, 50), dtype=float)) == 100  # only gains
     assert rsi(pd.Series(range(50, 1, -1), dtype=float)) < 1  # only losses
-    assert signal(110, 105, 100, 30)[0] == "BUY"
-    assert signal(110, 105, 100, 80)[0] == "SELL"
+    assert signal(110, 105, 100, 30) == ("HOLD", "uptrend, pulled back - fine to hold")  # dips no longer BUY
+    assert signal(110, 105, 100, 50, leader=True)[0] == "BUY"
+    assert signal(90, 95, 100, 50, leader=True)[0] == "AVOID"  # momentum alone isn't enough in a downtrend
+    import numpy as np
+    c = pd.Series(np.arange(1, 301, dtype=float))  # 300 days, steady climb
+    assert round(momentum(c), 6) == round(c.iloc[-22] / c.iloc[-253] - 1, 6) and momentum(c[:200]) is None
+    assert signal(110, 105, 100, 80) == ("HOLD", "running hot (RSI > 75) - hold, don't chase")
+    assert signal(90, 95, 100, 80)[0] == "SELL"  # downtrend + hard bounce is still a SELL
     assert signal(90, 95, 100, 60)[0] == "SELL"
     assert signal(90, 95, 100, 45)[0] == "AVOID"
     assert signal(110, 105, 100, 50)[0] == "HOLD"
