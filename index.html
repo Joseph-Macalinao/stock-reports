@@ -208,17 +208,27 @@ let charts = fetch("charts.json", { cache: "no-cache" }).then(r => r.json()).cat
 // (each graph keeps its own), and drag along the line to read the price. Drawn as inline SVG (no third-party chart scripts).
 const RANGES = { "1D": { label: "past day" }, "1W": { label: "past week" }, "3M": { n: 63, label: "past 3 months" }, "1Y": { n: 252, label: "past year" } };
 
-function series({ close, week, day, day_prev }, r) {
+function series({ close, week, day, day_prev, dates = [], week_t }, r) {
   // 5-minute prices vs the previous close; older chart data without them falls back to the last two daily closes
   if (r === "1D") return day && day.length > 1 ? { view: day, sma: [], base: day_prev } : { view: close.slice(-2), sma: [] };
-  if (r === "1W") return { view: week && week.length > 1 ? week : close.slice(-6), sma: [] };  // hourly; daily fallback
+  if (r === "1W") return week && week.length > 1 ? { view: week, sma: [], when: week_t || [] } : { view: close.slice(-6), sma: [], when: dates.slice(-6) };  // hourly; daily fallback
   const N = Math.min(RANGES[r].n, close.length), start = close.length - N;
   const sma = close.slice(start).map((_, i) => { const j = start + i; return j < 49 ? null : close.slice(j - 49, j + 1).reduce((a, b) => a + b) / 50; });
-  return { view: close.slice(start), sma };
+  return { view: close.slice(start), sma, when: dates.slice(start) };
+}
+
+// "2026-12-08" -> "Dec 8" (with the year on 1Y); "2026-12-08 10:30" (hourly) -> "Mon Dec 8, 10:30 AM"
+function fmtWhen(t, r) {
+  if (!t) return "";
+  const [d, hm] = t.split(" "), day = new Date(d + "T12:00").toLocaleDateString("en-US",
+    hm ? { weekday: "short", month: "short", day: "numeric" } : { month: "short", day: "numeric", ...(r === "1Y" && { year: "numeric" }) });
+  if (!hm) return day;
+  const [h, m] = hm.split(":").map(Number);
+  return `${day}, ${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
 
 function chartEl(s, range = "3M") {
-  const { view, sma, base } = series(s, range), N = view.length;
+  const { view, sma, base, when: whens = [] } = series(s, range), N = view.length;
   const first = base ?? view[0], last = view[N - 1], diff = last - first, pctChg = diff / first * 100;
   const color = diff >= 0 ? "#4ade80" : "#f87171", sign = diff >= 0 ? "+" : "-";
   const vals = view.concat(sma.filter(v => v !== null), [first]), lo = Math.min(...vals), hi = Math.max(...vals);
@@ -242,7 +252,7 @@ function chartEl(s, range = "3M") {
   if (sma.some(v => v !== null)) line({ points: pts(sma), fill: "none", stroke: "#475569", "stroke-width": 1.2, "stroke-dasharray": "5 4" });
   line({ points: pts(view), fill: "none", stroke: color, "stroke-width": 2.5, "stroke-linejoin": "round" });
 
-  // Drag (finger) or hover (mouse): nearest point's price and change from the start; 1D also shows the time (5-min bars from 9:30 ET)
+  // Drag (finger) or hover (mouse): nearest point's price, change from the start, and its date (1D: time, 5-min bars from 9:30 ET)
   const plot = document.createElement("div"), cur = document.createElement("div"), dot = document.createElement("div");
   plot.className = "plot"; cur.className = "cursor"; dot.className = "dot";
   plot.append(svg, cur, dot);
@@ -252,7 +262,7 @@ function chartEl(s, range = "3M") {
     const i = at(e), v = view[i], ch = (v - first) / first * 100, c = v >= first ? "#4ade80" : "#f87171";
     const left = (i / (N - 1 || 1) * 100) + "%";
     cur.style.left = left; dot.style.left = left; dot.style.top = (y(v) / H * 100) + "%"; dot.style.background = c;
-    let when = "";
+    let when = whens.length === N ? ` · ${fmtWhen(whens[i], range)}` : "";  // older chart data has no dates: show none
     if (range === "1D" && view === s.day) { const m = 570 + 5 * i, h = Math.floor(m / 60) % 12 || 12;
       when = ` · ${h}:${String(m % 60).padStart(2, "0")} ${m < 720 ? "AM" : "PM"}`; }
     setHead(`$${v.toFixed(2)}`, `${ch >= 0 ? "+" : ""}${ch.toFixed(2)}%${when}`, c);
