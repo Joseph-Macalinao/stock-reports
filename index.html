@@ -89,6 +89,14 @@
   .chart .range button[aria-pressed=true] { border-bottom:2px solid currentColor; }
   .chart .note { display:none; }
   .card::after { content:""; display:block; clear:both; }
+  /* Ask bar lookup result: top of every tab */
+  #lookup { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:10px 12px 0; padding:12px 14px; font-size:14px; line-height:1.45; }
+  #lookup .lk-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-weight:700; font-size:16px; }
+  #lookup .lk-head a { color:var(--accent); text-decoration:none; }
+  #lookup .lk-head .n { color:var(--muted); font-weight:400; font-size:14px; }
+  #lookup .lk-x { margin-left:auto; background:#334155; color:var(--fg); border:0; border-radius:50%; width:26px; height:26px; cursor:pointer; }
+  #lookup h3 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:12px 0 4px; }
+  #lookup ul { margin:0; padding-left:18px; } #lookup .foot { font-size:12px; color:var(--muted); margin-top:10px; }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
 </style>
@@ -111,6 +119,7 @@
   <button aria-pressed="false" data-f="EXPAND">Expand all</button>
 </div>
 <main>
+  <section id="lookup" class="hidden" aria-live="polite" aria-label="Company lookup"></section>
   <div id="toolbar" class="hidden">
     <div class="bar">
       <input id="search" type="search" autocomplete="off" placeholder="+ Add a stock you own" aria-label="Search to add a stock you own">
@@ -131,9 +140,9 @@
   <div id="history" class="hidden"></div>
 </main>
 <form id="ask">
-  <input id="q" type="text" enterkeyhint="send" autocomplete="off" aria-label="Ask about a stock"
-         placeholder="Ask, e.g. how long should I hold MSFT?">
-  <button type="submit">Ask</button>
+  <input id="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Look up a company by ticker or name"
+         placeholder="Look up a company, e.g. DIS or Disney">
+  <button type="submit">Look up</button>
 </form>
 <script>
 const $ = s => document.querySelector(s);
@@ -362,8 +371,6 @@ function tab(name) {
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) tab(b.dataset.tab); });
 
-// Ask: hand the question to Claude (free on the user's plan, no API key in this public page),
-// with the matching companies' cards from the report on screen as context.
 function cardInfo(card) {
   const a = card.querySelector("a");
   const ticker = a ? a.textContent.replace(/[^A-Z.\-]/g, "") : "";
@@ -373,26 +380,6 @@ function cardInfo(card) {
     .map(n => n.textContent.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
   return { ticker, name, text };
 }
-$("#ask").addEventListener("submit", e => {
-  e.preventDefault();
-  const q = $("#q").value.trim();
-  if (!q) return;
-  const words = new Set(q.toLowerCase().match(/[a-z.\-]+/g) || []);
-  const cards = [...document.querySelectorAll("#report .card")].map(cardInfo);
-  const hits = cards.filter(c =>
-    (c.ticker.length > 1 ? words.has(c.ticker.toLowerCase()) : new RegExp(`\\b${c.ticker}\\b`).test(q)) ||
-    (c.name && words.has(c.name.split(/[\s,]/)[0].toLowerCase())));
-  const { date, mode } = current ? label(current) : { date: "", mode: "" };
-  const context = (hits.length ? hits : cards.slice(0, 6)).map(c => "- " + c.text).join("\n").slice(0, 3500);
-  const prompt = `I'm a casual investor. My question: ${q}
-
-Context from my automated ${mode.toLowerCase()} stock report (${date}). Signals are mechanical (trend + RSI) plus a news read:
-${context || "(no matching stocks in today's report)"}
-
-Please check the latest price and news with web search, then answer plainly: what to do, a sensible holding period, and the main risks. Keep it short.`;
-  window.open("https://claude.ai/new?q=" + encodeURIComponent(prompt), "_blank", "noopener");
-});
-
 // ---- My Stocks + Refresh (Morning tab), through GitHub's API with a token kept only on this device ----
 const REPO = "Joseph-Macalinao/stock-reports";
 const COLORS = { BUY: "#16a34a", SELL: "#dc2626", HOLD: "#64748b", AVOID: "#d97706" };
@@ -555,6 +542,69 @@ $("#refresh").onclick = async () => {
     say("Refresh failed: " + e.message);
   } finally { btn.disabled = false; }
 };
+
+// ---- Ask bar: look up any company (ticker or name). Runs lookup.yml in GitHub's cloud: free Yahoo data, no AI. ----
+function resolveTicker(q) {
+  const Q = q.trim().toUpperCase().replace(/^\$/, "").replace(/\./g, "-"), ql = q.trim().toLowerCase();
+  const byName = tickers.filter(([, n]) => n.toLowerCase().includes(ql))
+    .sort((a, b) => b[1].toLowerCase().startsWith(ql) - a[1].toLowerCase().startsWith(ql) || a[1].length - b[1].length);
+  const hit = tickers.find(([t]) => t === Q) || byName[0];
+  return hit ? hit[0] : TICKER_RE.test(Q) ? Q : null;
+}
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+function lookupBox(head, ...rest) {  // head: an .lk-head row; the close button goes on its right
+  const x = el("button", "×", "lk-x"); x.type = "button"; x.setAttribute("aria-label", "Close lookup");
+  x.onclick = () => $("#lookup").classList.add("hidden");
+  head.appendChild(x);
+  $("#lookup").replaceChildren(head, ...rest); $("#lookup").classList.remove("hidden");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+const lookupMsg = t => { const h = el("div", null, "lk-head"); h.append(el("span", t, "n")); lookupBox(h); };
+function renderLookup(d) {
+  if (d.error) return lookupMsg(`${d.ticker}: ${d.error}`);
+  const head = el("div", null, "lk-head"), a = el("a", d.ticker), badge = el("span", d.action, "badge");
+  a.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(d.ticker); a.target = "_blank"; a.rel = "noopener";
+  badge.style.background = COLORS[d.action] || "#475569";
+  head.append(a, el("span", d.name || "", "n"), badge);
+  if (holdings.includes(d.ticker)) head.append(el("span", "you own it", "n"));
+  const price = el("div"); price.append(`$${d.price.toFixed(2)} · today `, pctEl(d.day), " · past month ", pctEl(d.month));
+  const kids = [head, price, el("h3", "Our signal"), el("div", `${d.action}: ${d.why}`)];
+  kids.push(el("h3", "What the experts say"));
+  if (d.experts?.length) { const ul = el("ul"); d.experts.forEach(x => ul.append(el("li", x))); kids.push(ul); }
+  else kids.push(el("div", "No Wall Street analyst coverage (funds like SPY have none)."));
+  if (d.news?.length) { kids.push(el("h3", "In the news")); const ul = el("ul"); d.news.forEach(x => ul.append(el("li", x))); kids.push(ul); }
+  const mins = Math.round((Date.now() - new Date(d.updated)) / 60000);
+  kids.push(el("div", `Yahoo Finance data, ${mins < 1 ? "just now" : mins + " min ago"}. Mechanical signal, not financial advice.`, "foot"));
+  lookupBox(...kids);
+}
+$("#ask").addEventListener("submit", async e => {
+  e.preventDefault();
+  const q = $("#q").value.trim(), btn = $("#ask button");
+  if (!q || btn.disabled) return;
+  if (!tickers.length) tickers = await fetch("tickers.json").then(r => r.json()).catch(() => []);
+  const t = resolveTicker(q);
+  if (!t) return lookupMsg(`Couldn't find "${q}". Try its ticker, e.g. DIS.`);
+  if (!token()) return lookupMsg("Tap ⚙️ and add your GitHub token to look up companies.");
+  const file = `lookups/${t}.json`;
+  let prev = null;
+  try { prev = await readJson(file); } catch {}  // 404: never looked up
+  if (prev && !prev.error && Date.now() - new Date(prev.updated) < 3600000) { $("#q").value = ""; return renderLookup(prev); }  // under an hour old
+  btn.disabled = true; $("#q").value = "";
+  const started = Date.now(), wait = () => lookupMsg(`Looking up ${t}… ${Math.round((Date.now() - started) / 1000)}s (usually about a minute)`);
+  wait();
+  try {
+    await gh("/actions/workflows/lookup.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: "main", inputs: { ticker: t } }) });
+    for (let i = 0; i < 30; i++) {  // poll the result file up to ~4 min
+      await new Promise(r => setTimeout(r, 8000));
+      let d; try { d = await readJson(file); } catch {}
+      if (d && d.updated !== prev?.updated) return renderLookup(d);
+      wait();
+    }
+    lookupMsg(`${t} is taking longer than usual. Try again in a minute.`);
+  } catch (err) {
+    lookupMsg("Lookup failed: " + err.message);
+  } finally { btn.disabled = false; }
+});
 
 (async () => {
   try {
