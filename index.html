@@ -90,6 +90,7 @@
     #layout.three { grid-template-columns:clamp(250px,24vw,460px) minmax(0,1fr) clamp(290px,26vw,500px); grid-template-areas:"left main right"; align-items:start; }
     #layout.three #leftcol, #layout.three #rightcol { position:sticky; top:150px; max-height:calc(100vh - 230px);  /* fitCols() sets the exact height */ overflow-y:auto; padding:0; }
     #layout.three #leftcol { padding-left:12px; } #layout.three #rightcol { padding-right:12px; }
+    #layout.three #report table[style*="max-width"] { max-width:none !important; }  /* email's 640px cap: fill the middle column */
   }
   /* Robinhood-style chart */
   .chart { float:right; width:112px; margin:0 0 8px 12px; text-align:center; }
