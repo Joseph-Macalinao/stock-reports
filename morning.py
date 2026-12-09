@@ -3,6 +3,7 @@
 Run:  python3 morning.py            morning report (watchlist + S&P 500 scan + news + past pick results)
       python3 morning.py --evening  end-of-day report (today's moves + why, from headlines)
       python3 morning.py NVDA TSLA  morning report for custom tickers
+      python3 morning.py --lookup DIS  one company for the app's Ask bar (writes site/lookups/DIS.json)
       python3 morning.py --test     self-check
 
 Not financial advice. These are mechanical signals, not predictions.
@@ -731,6 +732,39 @@ def signals_json(watchlist):
     print(f"wrote {SIGNALS}: {len(out['holdings'])} holdings, {len(out['watchlist'])} watchlist, {len(out['scan'])} scan")
 
 
+def lookup(t):
+    """One company on demand (the app's Ask bar): signal, Wall Street view, headlines -> lookups/<TICKER>.json.
+    t comes from the phone (untrusted): only a valid-looking symbol reaches yfinance or a file name."""
+    t = t.strip().upper().replace(".", "-")
+    if not TICKER_RE.match(t):
+        sys.exit(f"not a ticker: {t!r}")
+    names = sp500()
+    data = download(list(names) + [t, "SPY"], "2y")
+    out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "ticker": t}
+    rows = analyze(data, [t], momentum_leaders(data, names))
+    if rows:
+        a, _, p, d1, m1, r, why = rows[0]
+        out.update(action=a, price=round(float(p), 2), day=round(float(d1), 2), month=round(float(m1), 2),
+                   rsi=round(float(r)), why=why)
+    elif closes(data, t) is None:
+        out["error"] = "No price data found. Check the ticker."
+    else:
+        out["error"] = "Too new to rate: under 200 days of prices."
+    name = names.get(t, ("",))[0]
+    if not name and "error" not in out:
+        try:
+            name = yf.Ticker(t).info.get("shortName", "")
+        except Exception:
+            pass
+    if "error" not in out:
+        out.update(name=name, experts=analyst_view(t), news=ticker_news(t, 5))
+    os.makedirs(os.path.join(SITE, "lookups"), exist_ok=True)
+    path = os.path.join(SITE, "lookups", t + ".json")
+    with open(path, "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+    print(f"wrote {path}: {out.get('action', out.get('error'))}")
+
+
 def _test():
     import numpy as np
     import pandas as pd
@@ -809,6 +843,8 @@ if __name__ == "__main__":
         evening(WATCHLIST)
     elif args == ["--json"]:
         signals_json(WATCHLIST)
+    elif len(args) == 2 and args[0] == "--lookup":
+        lookup(args[1])
     elif args == ["--watch"]:
         watch()
     elif args == ["--preclose"]:
