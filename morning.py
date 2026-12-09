@@ -63,13 +63,17 @@ def rsi(closes, n=14):
     return 100.0 if loss == 0 else 100 - 100 / (1 + gain / loss)
 
 
-def signal(price, sma50, sma200, r, leader=False):
+def signal(price, sma50, sma200, r, leader=False, paused=False):
     """BUY = uptrend + 12-month momentum leader; SELL = bounce inside a downtrend.
     Chosen by a 5-year backtest (backtest.py): momentum leaders beat the average S&P 500 stock in every year tested,
-    while buying dips had no edge and selling overheated (RSI > 75) stocks was wrong on average."""
+    while buying dips had no edge and selling overheated (RSI > 75) stocks was wrong on average.
+    paused: the market-weather filter (SPY below its 200-day average). Over 20 years it cut momentum's losses in
+    crashes (2008: -0.8% -> +2.6%/month vs the market) and raised the years it beat the market from 12 to 14 of 21."""
     up = price > sma200 and sma50 > sma200
     down = price < sma200 and sma50 < sma200
     if up and leader:
+        if paused:
+            return "HOLD", "momentum leader, BUYs paused (market below its 200-day average)"
         return "BUY", "uptrend + 12-month momentum leader"
     if down and r > 55:
         return "SELL", "downtrend + bounce - exit into strength"
@@ -90,8 +94,15 @@ def momentum(c):
 LEADER_PCT = 0.10  # watchlist/holdings: BUY if momentum is in the top 10% of uptrend S&P 500 stocks
 
 
+def market_weather(data):
+    """True if SPY is above its 200-day average (momentum BUYs on); None if SPY's prices are missing."""
+    c = closes(data, "SPY")
+    return None if c is None or len(c) < 200 else bool(c.iloc[-1] > c.tail(200).mean())
+
+
 def momentum_leaders(data, names):
-    """Rank uptrend S&P 500 stocks by 12-1 momentum. Returns ({ticker: momentum}, top-10% threshold, ranked list)."""
+    """Rank uptrend S&P 500 stocks by 12-1 momentum.
+    Returns ({ticker: momentum}, top-10% threshold, ranked list, BUYs paused?)."""
     scores = {}
     for t in names:
         c = closes(data, t)
@@ -101,7 +112,17 @@ def momentum_leaders(data, names):
             scores[t] = momentum(c)
     ranked = sorted(scores, key=scores.get, reverse=True)
     cut = scores[ranked[max(0, int(len(ranked) * LEADER_PCT) - 1)]] if ranked else float("inf")
-    return scores, cut, ranked
+    return scores, cut, ranked, market_weather(data) is False  # missing SPY data: keep BUYs on (noted in the report)
+
+
+def print_weather(data):
+    w = market_weather(data)
+    c = closes(data, "SPY")
+    if w is None:
+        print("\n== MARKET WEATHER: unknown (SPY prices missing) - momentum BUYs left on ==")
+    else:
+        print(f"\n== MARKET WEATHER: SPY {c.iloc[-1]:.2f} vs 200-day average {c.tail(200).mean():.2f} -> "
+              f"{'ABOVE: momentum BUYs on' if w else 'BELOW: momentum BUYs PAUSED (historically protects against momentum crashes)'} ==")
 
 
 def sp500():
@@ -135,7 +156,7 @@ def analyze(data, tickers, leaders=None):
         price, sma50, sma200, r = c.iloc[-1], c.tail(50).mean(), c.tail(200).mean(), rsi(c)
         mom = momentum(c)
         lead = bool(leaders) and mom is not None and mom >= leaders[1]
-        action, why = signal(price, sma50, sma200, r, lead)
+        action, why = signal(price, sma50, sma200, r, lead, paused=bool(leaders) and leaders[3])
         if mom is not None and action == "BUY":
             why += f" ({mom * 100:+.0f}% over the 12 months before last month)"
         rows.append((action, t, price, (price / c.iloc[-2] - 1) * 100, (price / c.iloc[-22] - 1) * 100, r, why))
@@ -309,10 +330,11 @@ def morning(watchlist):
     today = dt.date.today().isoformat()
     past = {r["ticker"] for r in load_picks()}
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings + list(past), "2y")  # 2y: momentum needs 13 months
+    data = download(list(names) + watchlist + holdings + list(past) + ["SPY"], "2y")  # 2y: momentum needs 13 months
     leaders = momentum_leaders(data, names)
 
-    print("== YOUR HOLDINGS (stocks the user owns: advise hold / add / trim / sell for each) ==")
+    print_weather(data)
+    print("\n== YOUR HOLDINGS (stocks the user owns: advise hold / add / trim / sell for each) ==")
     hold_rows = analyze(data, holdings, leaders)
     print_table(hold_rows, names) if hold_rows else print("  (none added yet)")
     for t in set(holdings) - {r[1] for r in hold_rows}:
@@ -341,7 +363,7 @@ def evening(watchlist):
     names = sp500()
     today = dt.date.today().isoformat()
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings + [r["ticker"] for r in load_picks()], "2y")  # momentum + charts
+    data = download(list(names) + watchlist + holdings + [r["ticker"] for r in load_picks()] + ["SPY"], "2y")  # momentum + charts
     leaders = momentum_leaders(data, names)
 
     def day_moves(tickers):
@@ -442,13 +464,13 @@ def signals_json(watchlist):
     """Fresh buy/sell/hold for the app's Live tab (no news). Run by the app's Refresh button in GitHub's cloud."""
     names = sp500()
     holdings = load_holdings()
-    data = download(list(names) + watchlist + holdings, "2y")
+    data = download(list(names) + watchlist + holdings + ["SPY"], "2y")
     leaders = momentum_leaders(data, names)
     buys, sells, _, _ = scan_sp500(data, names, watchlist + holdings, leaders)
     row = lambda r: {"ticker": r[1], "action": r[0], "price": round(float(r[2]), 2), "day": round(float(r[3]), 2),
                      "month": round(float(r[4]), 2), "rsi": round(float(r[5])), "why": r[6],
                      "name": names.get(r[1], ("",))[0]}
-    out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "buys_paused": leaders[3],
            "holdings": [row(r) for r in analyze(data, holdings, leaders)],
            "watchlist": [row(r) for r in analyze(data, watchlist, leaders)],
            "scan": [row(r) for r in buys + sells]}
@@ -460,13 +482,18 @@ def signals_json(watchlist):
 
 
 def _test():
+    import numpy as np
     import pandas as pd
     assert rsi(pd.Series(range(1, 50), dtype=float)) == 100  # only gains
     assert rsi(pd.Series(range(50, 1, -1), dtype=float)) < 1  # only losses
     assert signal(110, 105, 100, 30) == ("HOLD", "uptrend, pulled back - fine to hold")  # dips no longer BUY
     assert signal(110, 105, 100, 50, leader=True)[0] == "BUY"
     assert signal(90, 95, 100, 50, leader=True)[0] == "AVOID"  # momentum alone isn't enough in a downtrend
-    import numpy as np
+    assert signal(110, 105, 100, 50, leader=True, paused=True)[0] == "HOLD"  # weather filter pauses BUYs
+    rising, falling = pd.Series(np.arange(100, 400, dtype=float)), pd.Series(np.arange(400, 100, -1, dtype=float))
+    assert market_weather({"SPY": pd.DataFrame({"Close": rising})}) is True
+    assert market_weather({"SPY": pd.DataFrame({"Close": falling})}) is False
+    assert market_weather({}) is None
     c = pd.Series(np.arange(1, 301, dtype=float))  # 300 days, steady climb
     assert round(momentum(c), 6) == round(c.iloc[-22] / c.iloc[-253] - 1, 6) and momentum(c[:200]) is None
     assert signal(110, 105, 100, 80) == ("HOLD", "running hot (RSI > 75) - hold, don't chase")
