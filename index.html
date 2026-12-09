@@ -52,7 +52,15 @@
   #results button span { color:var(--muted); margin-left:8px; }
   .msg { font-size:13px; color:var(--muted); margin-top:6px; }
   .msg:empty { display:none; }
-  #layout.side { display:grid; grid-template-columns:112px minmax(0,1fr); gap:8px; padding-left:8px; }
+  /* Morning/Evening: left column (My Stocks + macro risks / what to watch tomorrow), report, right column (watchlist).
+     Phones stack them: left on top, report, watchlist at the bottom. */
+  #layout.three { display:grid; grid-template-areas:"left" "main" "right"; gap:12px; }
+  #layout.three #leftcol { grid-area:left; padding:0 12px; } #layout.three #report { grid-area:main; min-width:0; }
+  #layout.three #rightcol { grid-area:right; padding:0 12px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:4px 10px 10px; margin-top:10px; min-width:0; overflow-x:auto; }
+  .panel table { width:100% !important; }
+  .panel td { padding-left:4px !important; padding-right:4px !important; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:10px 0 4px; }
   #mine h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:14px 0 8px; }
   #mine .empty { font-size:12px; color:var(--muted); }
   .hold { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; margin-bottom:6px; cursor:pointer; }
@@ -64,11 +72,12 @@
   .hold.open .why { display:block; }
   .live { clear:both; font-size:12px; color:var(--muted); margin-top:8px; padding-top:6px; border-top:1px dashed #334155; }
   .live b { font-weight:700; }
-  @media (min-width:700px) { main { max-width:900px; } #layout.side { grid-template-columns:200px minmax(0,1fr); } }
-  @media (max-width:600px) {  /* make room for the left column on phones */
-    #layout.side .chart { width:76px; margin-left:8px; }
-    #layout.side .chart svg { width:76px; height:76px; }
-    #layout.side .chart .range button { min-width:0; padding:6px 1px; font-size:10px; }
+  @media (min-width:700px) { main { max-width:900px; } }
+  @media (min-width:980px) {
+    main.wide { max-width:1320px; }
+    #layout.three { grid-template-columns:250px minmax(0,1fr) 290px; grid-template-areas:"left main right"; align-items:start; }
+    #layout.three #leftcol, #layout.three #rightcol { position:sticky; top:150px; max-height:calc(100vh - 160px); overflow-y:auto; padding:0; }
+    #layout.three #leftcol { padding-left:12px; } #layout.three #rightcol { padding-right:12px; }
   }
   /* Robinhood-style chart */
   .chart { float:right; width:112px; margin:0 0 8px 12px; text-align:center; }
@@ -112,8 +121,12 @@
   </div>
   <div id="status">Loading…</div>
   <div id="layout">
-    <aside id="mine" class="hidden" aria-label="My stocks"><h2>My Stocks</h2><div id="minelist"></div></aside>
+    <div id="leftcol" class="hidden">
+      <aside id="mine" class="hidden" aria-label="My stocks"><h2>My Stocks</h2><div id="minelist"></div></aside>
+      <aside id="leftPanel" class="panel hidden" aria-label="Report summary"></aside>
+    </div>
     <div id="report"></div>
+    <div id="rightcol" class="hidden"><aside id="rightPanel" class="panel hidden" aria-label="Your watchlist"></aside></div>
   </div>
   <div id="history" class="hidden"></div>
 </main>
@@ -252,6 +265,7 @@ async function show(file) {
     enhance($("#report"));
     addCharts(await charts);
     if (file.endsWith("morning.html")) addLive();
+    arrangePanels(file);
     applyFilter();
     $("#status").classList.add("hidden");
   } catch (e) {
@@ -284,6 +298,40 @@ function label(f) {
   return { date, mode: { morning: "Morning", preclose: "Pre-close", evening: "Evening" }[mode] || mode };
 }
 
+// Side panels: pull sections out of the report. New reports tag their rows (data-section); older ones are found by
+// heading text, taking the heading row and every row after it until the next section heading.
+const PANELS = { morning: { left: ["macro", "Macro risks"] }, evening: { left: ["tomorrow", "What to watch tomorrow"] } };
+const HEADINGS = { macro: /^macro risks/i, watchlist: /^your watchlist/i, tomorrow: /^what to watch tomorrow/i };
+const isHeading = tr => tr.querySelectorAll('[style*="uppercase"]').length === 1 && tr.textContent.trim().length < 80 && !tr.querySelector("table table");
+function sectionRows(root, key) {
+  const tagged = [...root.querySelectorAll(`tr[data-section="${key}"]`)];
+  if (tagged.length) return tagged;
+  const inner = root.querySelector("table table");
+  if (!inner) return [];
+  const rows = [...inner.rows], out = [];
+  for (let i = 1; i < rows.length; i++) {  // row 0 is the report header
+    if (!isHeading(rows[i]) || !HEADINGS[key].test(rows[i].textContent.trim())) continue;
+    out.push(rows[i]);
+    for (let j = i + 1; j < rows.length && !isHeading(rows[j]) && !/financial advice/i.test(rows[j].textContent); j++) out.push(rows[j]);
+  }
+  return out;
+}
+function fillPanel(panel, rows, title) {
+  panel.replaceChildren();
+  if (!rows.length) { panel.classList.add("hidden"); return; }
+  const t = document.createElement("table"), tb = document.createElement("tbody");
+  t.setAttribute("aria-label", title);  // the moved rows bring the report's own section heading
+  rows.forEach(r => tb.appendChild(r));  // moving keeps tap-to-expand and charts working
+  t.appendChild(tb); panel.append(t); panel.classList.remove("hidden");
+}
+function arrangePanels(file) {
+  const mode = file.replace(".html", "").split("-")[3], cfg = PANELS[mode];
+  if (!cfg) { $("#leftPanel").classList.add("hidden"); $("#rightPanel").classList.add("hidden"); return; }
+  const [lkey, ltitle] = cfg.left;
+  fillPanel($("#leftPanel"), sectionRows($("#report"), lkey), ltitle);
+  fillPanel($("#rightPanel"), sectionRows($("#report"), "watchlist"), "Your watchlist");
+}
+
 function tab(name) {
   document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   const isHist = name === "history", isMorning = name === "morning";
@@ -292,7 +340,11 @@ function tab(name) {
   $("#report").classList.toggle("hidden", isHist);
   $("#toolbar").classList.toggle("hidden", !isMorning);
   $("#mine").classList.toggle("hidden", !isMorning);
-  $("#layout").classList.toggle("side", isMorning);
+  const three = name === "morning" || name === "evening";
+  $("#layout").classList.toggle("three", three);
+  document.querySelector("main").classList.toggle("wide", three);
+  $("#leftcol").classList.toggle("hidden", !three);
+  $("#rightcol").classList.toggle("hidden", !three);
   if (isMorning) loadMine();
   if (isHist) {
     $("#status").classList.add("hidden");
