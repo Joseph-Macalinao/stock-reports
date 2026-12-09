@@ -736,7 +736,8 @@ new ResizeObserver(fitCols).observe($("#ask"));
 // The window gets everything in its link (#...), so it works even where a home-screen app and the browser keep
 // separate storage. Its content was already sanitized on this page, and is sanitized again when shown.
 function popOut(p) {
-  const url = "./?pop=" + encodeURIComponent(p.ticker) + "#" + encodeURIComponent(JSON.stringify(p));
+  // v=: a new link each time, so a reused window really reloads (a hash-only change wouldn't) and skips cached copies
+  const url = "./?pop=" + encodeURIComponent(p.ticker) + "&v=" + Date.now() + "#" + encodeURIComponent(JSON.stringify(p));
   if (!window.open(url, "pop-" + p.ticker, "popup,width=1000,height=860")) alert("Your browser blocked the pop-out window. Allow pop-ups for this site and tap Pop out again.");
 }
 function popCard(card) {
