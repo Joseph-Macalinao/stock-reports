@@ -89,6 +89,7 @@
   <h1>📈 Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button></h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="morning" aria-selected="true">Morning</button>
+    <button role="tab" data-tab="preclose" aria-selected="false">Pre-close</button>
     <button role="tab" data-tab="evening" aria-selected="false">Evening</button>
     <button role="tab" data-tab="history" aria-selected="false">History</button>
   </nav>
@@ -279,7 +280,7 @@ $("#filters").addEventListener("click", e => {
 function label(f) {
   const [y, m, d, mode] = f.replace(".html", "").split("-");
   const date = new Date(+y, m - 1, +d).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-  return { date, mode: mode[0].toUpperCase() + mode.slice(1) };
+  return { date, mode: { morning: "Morning", preclose: "Pre-close", evening: "Evening" }[mode] || mode };
 }
 
 function tab(name) {
@@ -297,14 +298,14 @@ function tab(name) {
     $("#history").replaceChildren(...reports.map(f => {
       const a = document.createElement("a"), { date, mode } = label(f), s = document.createElement("span");
       a.href = "#"; a.textContent = date; s.textContent = mode; a.appendChild(s);
-      a.onclick = ev => { ev.preventDefault(); tab(f.includes("evening") ? "evening" : "morning"); show(f); };
+      a.onclick = ev => { ev.preventDefault(); tab(f.replace(".html", "").split("-")[3]); show(f); };
       return a;
     }));
     return;
   }
   const latest = reports.find(f => f.endsWith(name + ".html"));
   if (latest) show(latest);
-  else { $("#report").replaceChildren(); $("#status").classList.remove("hidden"); $("#status").textContent = "No " + name + " report yet."; }
+  else { $("#report").replaceChildren(); $("#status").classList.remove("hidden"); $("#status").textContent = "No " + (name === "preclose" ? "pre-close" : name) + " report yet."; }
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) tab(b.dataset.tab); });
 

@@ -16,6 +16,7 @@ import re
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
+import pandas as pd
 import yfinance as yf
 
 # Edit this list to the companies you care about.
@@ -460,6 +461,187 @@ def print_after_hours(names, mine):
     return [(t, f"AFTER-HOURS {pct:+.1f}%") for t, _, _, pct in ups + downs + mine_steep]
 
 
+# ---------------- Every-2-hours watch + pre-close (stocks the user owns) ----------------
+WATCH_MOVE = 5.0     # % move since yesterday's close (incl. pre/after-hours) = critical
+WATCH_FAST = 3.0     # % move within the last 2 hours = critical
+WATCH_MARKET = 3.0   # S&P 500 (SPY) down this much today = critical for everything
+WATCH_STATE = os.path.join(HERE, "watch_state.json")  # what was already emailed today (kept off the public site)
+APP_URL = "https://joseph-macalinao.github.io/stock-reports/"
+EASTERN = "America/New_York"  # not "ET": that name is xml.etree.ElementTree here
+
+
+def now_et():
+    return pd.Timestamp.now(tz=EASTERN)
+
+
+def next_earnings(t):
+    """Next earnings time (Eastern) or None. ETFs like SPY have none."""
+    try:
+        d = yf.Ticker(t).get_earnings_dates(limit=6)
+        future = [i for i in d.index if i >= now_et() - pd.Timedelta(hours=12)]
+        return min(future).tz_convert(EASTERN) if future else None
+    except Exception:
+        return None
+
+
+def earnings_note(ts, now):
+    """'after the close today' / 'before the open tomorrow' / None, for an earnings time `ts` (Eastern)."""
+    if ts is None:
+        return None
+    today = now.normalize()
+    nxt = today + pd.offsets.BDay(1)  # next weekday (ignores market holidays)
+    when = "after the close" if ts.hour >= 16 else "before the open" if ts.hour < 10 else "during the day"
+    if ts.normalize() == today and (ts > now or ts.hour >= 16):
+        return f"earnings {when} today ({ts:%b %-d %-I:%M %p} ET)"
+    if ts.normalize() == nxt.normalize() and ts.hour < 10:
+        return f"earnings before the open tomorrow ({ts:%b %-d %-I:%M %p} ET)"
+    return None
+
+
+def live_moves(tickers, now):
+    """{ticker: dict(prev_close, last, day %, 2-hour %, time)} using 5-minute prices incl. pre/after-hours."""
+    tickers = sorted(set(tickers))
+    daily = yf.download(tickers, period="10d", auto_adjust=True, progress=False, group_by="ticker")
+    intr = yf.download(tickers, period="5d", interval="5m", prepost=True, auto_adjust=True, progress=False, group_by="ticker")
+    out = {}
+    for t in tickers:
+        d, s = closes(daily, t), closes(intr, t)
+        if d is None or s is None:
+            continue
+        prev = d[[x.date() < now.date() for x in d.index]]
+        if not len(prev):
+            continue
+        s = s.tz_convert(EASTERN) if s.index.tz else s.tz_localize(EASTERN)
+        last, prev_close = float(s.iloc[-1]), float(prev.iloc[-1])
+        ago = s[s.index <= s.index[-1] - pd.Timedelta(hours=2)]
+        out[t] = {"prev_close": prev_close, "last": last, "day": (last / prev_close - 1) * 100,
+                  "fast": (last / float(ago.iloc[-1]) - 1) * 100 if len(ago) else 0.0, "time": s.index[-1]}
+    return out
+
+
+def watch_alerts(holdings, moves, earnings, sent, now):
+    """Decide what to email. `sent` = {key: level already emailed today}; re-alert only if a move grows 5+ points.
+    Returns (alerts, new_sent)."""
+    alerts, new = [], dict(sent)
+    def fire(key, level, **a):
+        if key not in sent or level >= sent[key] + WATCH_MOVE:
+            alerts.append(a)
+            new[key] = level
+    spy = moves.get("SPY")
+    if spy and spy["day"] <= -WATCH_MARKET:
+        fire("MARKET:day", abs(spy["day"]), ticker="SPY", kind="drop",
+             title=f"The whole market is down {spy['day']:+.1f}% today", detail="Broad selloffs hit almost every stock.")
+    for t in holdings:
+        m_ = moves.get(t)
+        if m_ and abs(m_["day"]) >= WATCH_MOVE:
+            fire(f"{t}:day", abs(m_["day"]), ticker=t, kind="drop" if m_["day"] < 0 else "jump",
+                 title=f"{t} is {m_['day']:+.1f}% since yesterday's close",
+                 detail=f"${m_['prev_close']:.2f} -> ${m_['last']:.2f} as of {m_['time']:%-I:%M %p} ET")
+        elif m_ and abs(m_["fast"]) >= WATCH_FAST:
+            fire(f"{t}:fast", abs(m_["fast"]), ticker=t, kind="drop" if m_["fast"] < 0 else "jump",
+                 title=f"{t} moved {m_['fast']:+.1f}% in the last 2 hours",
+                 detail=f"Now ${m_['last']:.2f} ({m_['day']:+.1f}% on the day) as of {m_['time']:%-I:%M %p} ET")
+        note = earnings_note(earnings.get(t), now)
+        if note:
+            fire(f"{t}:earnings:{earnings[t]:%Y-%m-%d}", 0, ticker=t, kind="event",
+                 title=f"{t}: big move possible - {note}",
+                 detail="Stocks often jump or drop 5-10% on earnings. Decide before the report whether to hold through it.")
+    return alerts, new
+
+
+def alert_email(alerts, signals_by_ticker):
+    """Subject line, then a small HTML email (inline styles; email clients drop <style>)."""
+    esc = lambda x: str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    color = {"drop": "#dc2626", "jump": "#16a34a", "event": "#d97706"}
+    first = alerts[0]
+    subject = f"🚨 Action may be required: {first['title']}" + (f" (+{len(alerts) - 1} more)" if len(alerts) > 1 else "")
+    cards = []
+    for a in alerts:
+        sig = signals_by_ticker.get(a["ticker"])
+        news = "".join(f"<li>{esc(h)}</li>" for h in ticker_news(a["ticker"], 3)) or "<li>No recent headlines</li>"
+        cards.append(f"""<div style="border:1px solid #e2e8f0;border-left:4px solid {color[a['kind']]};border-radius:8px;padding:14px 16px;margin:0 0 12px;">
+<div style="font-size:16px;font-weight:700;color:#0f172a;">{esc(a['title'])}</div>
+<div style="font-size:14px;color:#334155;margin-top:4px;">{esc(a['detail'])}</div>
+<div style="font-size:14px;color:#334155;margin-top:6px;"><b>Current signal:</b> {esc(sig['action'] + ' - ' + sig['why']) if sig else 'n/a'}</div>
+<ul style="font-size:13px;color:#475569;margin:8px 0 0;padding-left:18px;">{news}</ul>
+<a href="https://finance.yahoo.com/quote/{esc(a['ticker'])}" style="font-size:13px;color:#2563eb;">{esc(a['ticker'])} on Yahoo Finance ↗</a></div>""")
+    html = f"""<html><body style="margin:0;background:#f1f5f9;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
+<div style="max-width:600px;margin:0 auto;padding:20px 12px;"><div style="background:#fff;border-radius:12px;padding:20px;">
+<div style="font-size:12px;letter-spacing:2px;color:#94a3b8;text-transform:uppercase;">Stock watch · {now_et():%a %b %-d, %-I:%M %p} ET</div>
+<div style="font-size:20px;font-weight:700;color:#0f172a;margin:6px 0 14px;">Action may be required on your stocks</div>
+{''.join(cards)}
+<div style="font-size:13px;color:#64748b;margin-top:8px;">Open the <a href="{APP_URL}" style="color:#2563eb;">app</a> for charts, or ask Claude from the app's Ask box. Mechanical alerts, not financial advice.</div>
+</div></div></body></html>"""
+    return subject, html
+
+
+def watch():
+    """Every-2-hours check. Prints 'subject' + HTML email only when something is critical (nothing otherwise).
+    Writes watch_state.pending.json; daily.sh-style wrapper commits it after the email is sent."""
+    holdings = [t for t in load_holdings()]
+    if not holdings:
+        return
+    now = now_et()
+    try:
+        with open(WATCH_STATE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    sent = st.get("sent", {}) if st.get("date") == str(now.date()) else {}
+    moves = live_moves(holdings + ["SPY"], now)
+    earnings = {t: next_earnings(t) for t in holdings}
+    alerts, new = watch_alerts(holdings, moves, earnings, sent, now)
+    with open(WATCH_STATE.replace(".json", ".pending.json"), "w") as f:
+        json.dump({"date": str(now.date()), "sent": new}, f)
+    if alerts:
+        try:
+            with open(SIGNALS) as f:
+                sig = {r["ticker"]: r for r in json.load(f).get("holdings", [])}
+        except (OSError, ValueError):
+            sig = {}
+        subject, html = alert_email(alerts, sig)
+        print(subject)
+        print(html)
+
+
+def preclose():
+    """Data for the 2pm pre-close report: will the user's stocks make big after-hours moves?"""
+    holdings = load_holdings()
+    now = now_et()
+    print(f"== PRE-CLOSE CHECK, {now:%a %b %-d %-I:%M %p} ET (regular trading ends 4:00 PM ET) ==")
+    if not holdings:
+        print("  (no stocks added yet - the user adds them in the app's Morning tab)")
+        return
+    moves = live_moves(holdings + ["SPY"], now)
+    daily = yf.download(sorted(set(holdings)), period="2mo", auto_adjust=True, progress=False, group_by="ticker")
+    try:
+        with open(SIGNALS) as f:
+            sj = json.load(f)
+        sig = {r["ticker"]: r for r in sj.get("holdings", [])}
+        print(f"Market weather: momentum BUYs {'PAUSED (SPY below its 200-day average)' if sj.get('buys_paused') else 'on'}")
+    except (OSError, ValueError):
+        sig = {}
+    if "SPY" in moves:
+        print(f"S&P 500 (SPY) today: {moves['SPY']['day']:+.1f}%")
+    print("\n== YOUR STOCKS: after-hours risk inputs (rate each HIGH / MEDIUM / LOW and advise) ==")
+    for t in holdings:
+        m_ = moves.get(t, {})
+        e = next_earnings(t)
+        note = earnings_note(e, now)
+        try:
+            v = daily[t]["Volume"].dropna()
+            vol = f"{v.iloc[-1] / v.iloc[-21:-1].mean():.1f}x its 20-day average" if len(v) > 21 and v.iloc[-21:-1].mean() > 0 else "n/a"
+            h = daily[t][["High", "Low"]].dropna().iloc[-1]
+            rng = f"{(h['High'] / h['Low'] - 1) * 100:.1f}%"
+        except (KeyError, IndexError):
+            vol, rng = "n/a", "n/a"
+        s_ = sig.get(t)
+        print(f"  {t:6} today {m_.get('day', float('nan')):+.1f}% | last 2h {m_.get('fast', float('nan')):+.1f}% | "
+              f"day range {rng} | volume {vol} | signal {s_['action'] + ' (' + s_['why'] + ')' if s_ else 'n/a'}")
+        print(f"         earnings: {note or (f'next on {e:%b %-d} ({(e.normalize() - now.normalize()).days} days)' if e is not None else 'none scheduled / not a company')}")
+    print_news([(t, "HOLDING") for t in holdings])
+
+
 def signals_json(watchlist):
     """Fresh buy/sell/hold for the app's Live tab (no news). Run by the app's Refresh button in GitHub's cloud."""
     names = sp500()
@@ -514,6 +696,19 @@ def _test():
     ah = after_hours_moves({"UP": pd.Series([99, 100, 104, 110], index=idx),        # close 100 -> 110 = +10%
                             "NOPOST": pd.Series([99, 100], index=idx[:2])})         # no after-hours bars: skipped
     assert list(ah) == ["UP"] and round(ah["UP"][2], 6) == 10, ah
+    assert hasattr(ET, "fromstring")  # the news-feed parser alias must not be shadowed
+    now = pd.Timestamp("2026-01-06 10:00", tz=EASTERN)  # a Tuesday
+    mv = lambda day, fast=0.0: {"prev_close": 100, "last": 100 + day, "day": day, "fast": fast, "time": now}
+    ern = {"AAA": pd.Timestamp("2026-01-06 16:05", tz=EASTERN), "BBB": pd.Timestamp("2026-01-07 07:00", tz=EASTERN),
+           "CCC": pd.Timestamp("2026-01-20 16:00", tz=EASTERN)}
+    al, new = watch_alerts(["AAA", "BBB", "CCC", "DDD"],
+                           {"AAA": mv(-6), "BBB": mv(1, fast=3.5), "CCC": mv(2), "DDD": mv(0.5), "SPY": mv(-3.2)}, ern, {}, now)
+    got = sorted(a["ticker"] + ":" + a["kind"] for a in al)
+    assert got == ["AAA:drop", "AAA:event", "BBB:event", "BBB:jump", "SPY:drop"], got  # CCC earnings too far, DDD quiet
+    al2, _ = watch_alerts(["AAA"], {"AAA": mv(-8)}, {}, new, now)   # -8 after -6 already sent: not 5 points worse
+    al3, _ = watch_alerts(["AAA"], {"AAA": mv(-11.5)}, {}, new, now)  # 5+ points worse: alert again
+    assert not al2 and len(al3) == 1
+    assert earnings_note(pd.Timestamp("2026-01-06 08:00", tz=EASTERN), now) is None  # this morning's report already happened
     global HOLDINGS
     HOLDINGS, real_h = os.path.join(HERE, "_test_holdings.json"), HOLDINGS
     try:
@@ -544,5 +739,9 @@ if __name__ == "__main__":
         evening(WATCHLIST)
     elif args == ["--json"]:
         signals_json(WATCHLIST)
+    elif args == ["--watch"]:
+        watch()
+    elif args == ["--preclose"]:
+        preclose()
     else:
         morning([a.upper() for a in args] or WATCHLIST)
