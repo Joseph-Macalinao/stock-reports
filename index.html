@@ -142,6 +142,13 @@
   #pop .details { zoom:1.2; }
   #pop .more { display:block; }
   @media (min-width:800px) { #pop .chart { float:right; width:58%; margin:0 0 12px 24px; } }
+  /* linked news stories (pop-out windows, lookup card) */
+  .news li { margin-bottom:10px; } .news a { color:var(--fg); font-weight:600; text-decoration:none; }
+  .news a:hover, .news a:focus-visible { color:var(--accent); text-decoration:underline; }
+  .news .src { display:block; color:var(--muted); font-size:12px; font-weight:400; margin-top:2px; }
+  #pop .news { clear:both; border-top:1px solid var(--line); margin-top:12px; padding-top:6px; }
+  #pop .news h3 { font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:12px 0 10px; }
+  #pop .news ul { margin:0; padding-left:20px; } #pop .news a { font-size:18px; } #pop .news .src { font-size:13px; }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
 </style>
@@ -643,6 +650,19 @@ function lookupBox(head, ...rest) {  // head: an .lk-head row; the close button 
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 const lookupMsg = t => { const h = el("div", null, "lk-head"); h.append(el("span", t, "n")); lookupBox(h); };
+// Stories: {title, url, source, date} (older lookups saved bare titles). Only https links, opened in a new tab.
+function newsList(items) {
+  const ul = el("ul", null, "news");
+  for (const x of items) {
+    const n = typeof x === "string" ? { title: x } : x, li = el("li");
+    if (n.url?.startsWith("https://")) { const a = el("a", n.title); a.href = n.url; a.target = "_blank"; a.rel = "noopener"; li.append(a); }
+    else li.append(n.title);
+    const src = [n.source, n.date && new Date(n.date + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })].filter(Boolean).join(" · ");
+    if (src) li.append(el("span", src, "src"));
+    ul.append(li);
+  }
+  return ul;
+}
 function renderLookup(d) {
   if (d.error) return lookupMsg(`${d.ticker}: ${d.error}`);
   const head = el("div", null, "lk-head"), a = el("a", d.ticker), badge = el("span", d.action, "badge");
@@ -660,7 +680,7 @@ function renderLookup(d) {
   kids.push(el("h3", "What the experts say"));
   if (d.experts?.length) { const ul = el("ul"); d.experts.forEach(x => ul.append(el("li", x))); kids.push(ul); }
   else kids.push(el("div", "No Wall Street analyst coverage (funds like SPY have none)."));
-  if (d.news?.length) { kids.push(el("h3", "In the news")); const ul = el("ul"); d.news.forEach(x => ul.append(el("li", x))); kids.push(ul); }
+  if (d.news?.length) { kids.push(el("h3", "In the news")); kids.push(newsList(d.news)); }
   const mins = Math.round((Date.now() - new Date(d.updated)) / 60000);
   kids.push(el("div", `Yahoo Finance data, ${mins < 1 ? "just now" : mins + " min ago"}. Mechanical signal, not financial advice.`, "foot"));
   lookupBox(...kids);
@@ -740,6 +760,13 @@ function showPop(t) {
   if (p.chart) box.append(chartEl(p.chart, p.range || "3M"));
   box.append(details);
   box.classList.remove("hidden");
+  const news = el("section", null, "news");  // bottom: top 3 stories, saved with the charts
+  news.append(el("h3", "Latest news"), el("div", "Loading stories…", "src"));
+  box.append(news);
+  fetch("news.json", { cache: "no-cache" }).then(r => r.json()).catch(() => ({})).then(all => {
+    const items = (all[t] || []).slice(0, 3);
+    news.lastChild.replaceWith(items.length ? newsList(items) : el("div", "No recent stories found.", "src"));
+  });
 }
 const POP = new URLSearchParams(location.search).get("pop");
 if (POP) showPop(POP);
