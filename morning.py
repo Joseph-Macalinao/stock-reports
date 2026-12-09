@@ -325,6 +325,10 @@ def save_charts(data, tickers):
         hourly = yf.download(tickers, period="5d", interval="1h", auto_adjust=True, progress=False, group_by="ticker")
     except Exception:
         hourly = {}
+    try:  # 5-minute prices for the latest trading day: the 1-day chart
+        intraday = yf.download(tickers, period="1d", interval="5m", auto_adjust=True, progress=False, group_by="ticker")
+    except Exception:
+        intraday = {}
     for t in tickers:
         c = closes(data, t)
         if c is not None and len(c) > 1:
@@ -332,6 +336,11 @@ def save_charts(data, tickers):
             w = closes(hourly, t)
             if w is not None and len(w) > 1:
                 charts[t]["week"] = [round(float(x), 2) for x in w]
+            d = closes(intraday, t)
+            prev = c[c.index.date < d.index[-1].date()] if d is not None and len(d) > 1 else []
+            if len(prev):  # 1-day change is measured from the previous session's close, like a broker app
+                charts[t]["day"] = [round(float(x), 2) for x in d]
+                charts[t]["day_prev"] = round(float(prev.iloc[-1]), 2)
     os.makedirs(os.path.dirname(CHARTS), exist_ok=True)
     with open(CHARTS, "w") as f:
         json.dump(charts, f, separators=(",", ":"))

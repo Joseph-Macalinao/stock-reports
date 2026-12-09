@@ -96,7 +96,7 @@
   .chart .chg span { color:var(--muted); font-weight:400; }
   .chart svg { display:block; width:112px; height:112px; margin-top:4px; background:#0b1120; border-radius:6px; }
   .chart .range { display:flex; justify-content:space-between; margin-top:2px; }
-  .chart .range button { background:none; border:0; color:var(--muted); font-size:11px; font-weight:700; padding:6px 4px; min-width:32px; }
+  .chart .range button { background:none; border:0; color:var(--muted); font-size:11px; font-weight:700; padding:6px 2px; min-width:26px; }
   .chart .range button[aria-pressed=true] { border-bottom:2px solid currentColor; }
   .chart .note { display:none; }
   .card::after { content:""; display:block; clear:both; }
@@ -162,13 +162,15 @@ let reports = [];  // ["2026-12-08-morning.html", ...] newest first
 let current = "";  // report on screen
 const charts = fetch("charts.json", { cache: "no-cache" }).then(r => r.json()).catch(() => ({}));
 
-// Robinhood-style square chart: price line, dotted start-price line, faint 50-day avg, 1W / 3M / 1Y switch.
+// Robinhood-style square chart: price line, dotted start-price line, faint 50-day avg, 1D / 1W / 3M / 1Y switch.
 // Drawn as inline SVG (no third-party chart scripts).
-const RANGES = { "1W": { label: "past week" }, "3M": { n: 63, label: "past 3 months" }, "1Y": { n: 252, label: "past year" } };
+const RANGES = { "1D": { label: "past day" }, "1W": { label: "past week" }, "3M": { n: 63, label: "past 3 months" }, "1Y": { n: 252, label: "past year" } };
 let range = "3M";
 try { range = localStorage.getItem("range") in RANGES ? localStorage.getItem("range") : "3M"; } catch {}
 
-function series({ close, week }, r) {
+function series({ close, week, day, day_prev }, r) {
+  // 5-minute prices vs the previous close; older chart data without them falls back to the last two daily closes
+  if (r === "1D") return day && day.length > 1 ? { view: day, sma: [], base: day_prev } : { view: close.slice(-2), sma: [] };
   if (r === "1W") return { view: week && week.length > 1 ? week : close.slice(-6), sma: [] };  // hourly; daily fallback
   const N = Math.min(RANGES[r].n, close.length), start = close.length - N;
   const sma = close.slice(start).map((_, i) => { const j = start + i; return j < 49 ? null : close.slice(j - 49, j + 1).reduce((a, b) => a + b) / 50; });
@@ -176,10 +178,10 @@ function series({ close, week }, r) {
 }
 
 function chartEl(s) {
-  const { view, sma } = series(s, range), N = view.length;
-  const first = view[0], last = view[N - 1], diff = last - first, pctChg = diff / first * 100;
+  const { view, sma, base } = series(s, range), N = view.length;
+  const first = base ?? view[0], last = view[N - 1], diff = last - first, pctChg = diff / first * 100;
   const color = diff >= 0 ? "#4ade80" : "#f87171", sign = diff >= 0 ? "+" : "-";
-  const vals = view.concat(sma.filter(v => v !== null)), lo = Math.min(...vals), hi = Math.max(...vals);
+  const vals = view.concat(sma.filter(v => v !== null), [first]), lo = Math.min(...vals), hi = Math.max(...vals);
   const W = 300, H = 300, pad = 8, y = v => (H - pad - (v - lo) / (hi - lo || 1) * (H - 2 * pad)).toFixed(1);
   const pts = arr => arr.map((v, i) => v === null ? "" : `${(i / (N - 1) * W).toFixed(1)},${y(v)}`).filter(Boolean).join(" ");
 
@@ -206,7 +208,7 @@ function chartEl(s) {
     btns.appendChild(b);
   }
   const note = document.createElement("div"); note.className = "note";
-  note.textContent = (range === "1W" ? "hourly" : "· · · start price   - - 50-day avg") + ` · as of ${s.date}`;
+  note.textContent = (range === "1D" ? "5-minute · · · previous close" : range === "1W" ? "hourly" : "· · · start price   - - 50-day avg") + ` · as of ${s.date}`;
   wrap.append(head, svg, btns, note);
   return wrap;
 }
