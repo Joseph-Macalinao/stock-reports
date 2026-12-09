@@ -124,6 +124,24 @@
     #lookup .chart .range button { font-size:13px; min-width:40px; }
   }
   #lookup ul { margin:0; padding-left:18px; } #lookup .foot { font-size:12px; color:var(--muted); margin-top:10px; }
+  /* Pop out: a bigger view of one company in its own window */
+  .pop { background:#1e293b; color:var(--fg); border:1px solid #334155; border-radius:999px; padding:6px 12px; font-size:12px;
+         font-weight:600; margin-top:8px; cursor:pointer; white-space:nowrap; }
+  .pop:hover, .pop:focus-visible { border-color:var(--accent); outline:none; }
+  #lookup .lk-head .pop { margin:0 0 0 auto; } #lookup .lk-head .pop ~ .lk-x { margin-left:0; }
+  body.popped .tabs, body.popped #filters, body.popped #toolbar, body.popped #layout, body.popped #history, body.popped #ask,
+  body.popped #gear, body.popped #status, body.popped .pop, body.popped .lk-x { display:none !important; }
+  body.popped main { max-width:1100px; padding:12px 16px 32px; }
+  #pop { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  #pop::after { content:""; display:block; clear:both; }
+  #pop .chart { float:none; width:100%; margin:0 0 16px; }
+  #pop .chart svg { width:100%; height:min(45vh, 380px); }
+  #pop .chart .chg { font-size:18px; text-align:left; }
+  #pop .chart .range { justify-content:flex-start; gap:8px; }
+  #pop .chart .range button { font-size:14px; min-width:48px; }
+  #pop .details { zoom:1.2; }
+  #pop .more { display:block; }
+  @media (min-width:800px) { #pop .chart { float:right; width:58%; margin:0 0 12px 24px; } }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
 </style>
@@ -146,6 +164,7 @@
   <button aria-pressed="false" data-f="EXPAND">Expand all</button>
 </div>
 <main>
+  <section id="pop" class="hidden" aria-label="Company details"></section>
   <section id="lookup" class="hidden" aria-live="polite" aria-label="Company lookup"></section>
   <div id="toolbar" class="hidden">
     <div class="bar">
@@ -311,7 +330,12 @@ function enhance(root) {
       hint.textContent = "Tap for details ▾";
       card.appendChild(hint);
     }
-    card.addEventListener("click", e => { if (!e.target.closest("a, .chart")) card.classList.toggle("open"); });
+    const pop = document.createElement("button");
+    pop.type = "button"; pop.className = "pop"; pop.textContent = "⤢ Pop out";
+    pop.setAttribute("aria-label", "Open this company in a bigger window");
+    pop.onclick = () => popCard(card);
+    card.appendChild(pop);
+    card.addEventListener("click", e => { if (!e.target.closest("a, .chart, .pop")) card.classList.toggle("open"); });
   }
 }
 
@@ -626,6 +650,10 @@ function renderLookup(d) {
   badge.style.background = COLORS[d.action] || "#475569";
   head.append(a, el("span", d.name || "", "n"), badge);
   if (holdings.includes(d.ticker)) head.append(el("span", "you own it", "n"));
+  const pop = el("button", "⤢ Pop out", "pop"); pop.type = "button";
+  pop.setAttribute("aria-label", "Open this company in a bigger window");
+  pop.onclick = () => popOut({ ticker: d.ticker, lookup: d, range: $("#lookup .chart")?.dataset.range });
+  head.append(pop);
   const price = el("div"); price.append(`$${d.price.toFixed(2)} · today `, pctEl(d.day), " · past month ", pctEl(d.month));
   lookupChart = d.chart || null;
   const kids = [head, ...(lookupChart ? [chartEl(lookupChart)] : []), price, el("h3", "Our signal"), el("div", `${d.action}: ${d.why}`)];
@@ -684,7 +712,40 @@ addEventListener("scroll", fitCols, { passive: true });
 addEventListener("resize", fitCols);
 new ResizeObserver(fitCols).observe($("#ask"));
 
+// ---- Pop out: one company in its own bigger window; the card stays on the page ----
+// The window gets everything in its link (#...), so it works even where a home-screen app and the browser keep
+// separate storage. Its content was already sanitized on this page, and is sanitized again when shown.
+function popOut(p) {
+  const url = "./?pop=" + encodeURIComponent(p.ticker) + "#" + encodeURIComponent(JSON.stringify(p));
+  if (!window.open(url, "pop-" + p.ticker, "popup,width=1000,height=860")) alert("Your browser blocked the pop-out window. Allow pop-ups for this site and tap Pop out again.");
+}
+function popCard(card) {
+  const { ticker } = cardInfo(card), c = card.cloneNode(true), r = card.querySelector(".chart")?.dataset.range;
+  c.querySelectorAll(".chart, .hint, .pop").forEach(e => e.remove());
+  popOut({ ticker, html: c.innerHTML, chart: chartData[ticker] || null, range: r });
+}
+function showPop(t) {
+  document.body.classList.add("popped");
+  document.title = `${t} · Stock Reports`;
+  let p = null;
+  try { p = JSON.parse(decodeURIComponent(location.hash.slice(1))); } catch {}
+  if (!p) { $("#pop").textContent = "Couldn't open this company. Pop it out again from the main page."; return $("#pop").classList.remove("hidden"); }
+  if (p.lookup) {  // the lookup card, drawn by the same code, bigger
+    renderLookup(p.lookup);
+    if (p.range && lookupChart) $("#lookup .chart").replaceWith(chartEl(lookupChart, p.range));
+    return;
+  }
+  const box = $("#pop"), details = el("div", null, "details");
+  details.append(...sanitize(new DOMParser().parseFromString(p.html || "", "text/html")).childNodes);
+  if (p.chart) box.append(chartEl(p.chart, p.range || "3M"));
+  box.append(details);
+  box.classList.remove("hidden");
+}
+const POP = new URLSearchParams(location.search).get("pop");
+if (POP) showPop(POP);
+
 (async () => {
+  if (POP) return;  // a pop-out window shows only its company
   try {
     reports = (await (await fetch("reports/index.json", { cache: "no-cache" })).json()).sort().reverse();
   } catch { reports = []; }
