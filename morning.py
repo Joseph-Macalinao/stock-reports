@@ -354,10 +354,12 @@ def chart_series(data, tickers):
     for t in tickers:
         c = closes(data, t)
         if c is not None and len(c) > 1:
-            charts[t] = {"date": str(c.index[-1].date()), "close": [round(float(x), 2) for x in c.tail(252)]}
+            charts[t] = {"date": str(c.index[-1].date()), "close": [round(float(x), 2) for x in c.tail(252)],
+                         "dates": [str(x.date()) for x in c.tail(252).index]}  # for the hover date on 1W/3M/1Y
             w = closes(hourly, t)
             if w is not None and len(w) > 1:
                 charts[t]["week"] = [round(float(x), 2) for x in w]
+                charts[t]["week_t"] = [x.strftime("%Y-%m-%d %H:%M") for x in w.index]  # exchange-local time
             d = closes(intraday, t)
             prev = c[c.index.date < d.index[-1].date()] if d is not None and len(d) > 1 else []
             if len(prev):  # 1-day change is measured from the previous session's close, like a broker app
