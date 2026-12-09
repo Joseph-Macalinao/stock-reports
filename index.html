@@ -107,6 +107,7 @@
   #lookup .lk-head .n { color:var(--muted); font-weight:400; font-size:14px; }
   #lookup .lk-x { margin-left:auto; background:#334155; color:var(--fg); border:0; border-radius:50%; width:26px; height:26px; cursor:pointer; }
   #lookup h3 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:12px 0 4px; }
+  #lookup::after { content:""; display:block; clear:both; }
   #lookup ul { margin:0; padding-left:18px; } #lookup .foot { font-size:12px; color:var(--muted); margin-top:10px; }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
@@ -213,9 +214,11 @@ function chartEl(s) {
   return wrap;
 }
 
-let chartData = {};
+let chartData = {}, lookupChart = null;  // lookupChart: the graph data of the company in the lookup card
 function addCharts(data) {
   chartData = data;
+  const lk = $("#lookup .chart");
+  if (lk && lookupChart) lk.replaceWith(chartEl(lookupChart));
   for (const card of document.querySelectorAll("#layout .card")  /* report + side columns */) {
     const s = data[cardInfo(card).ticker];
     card.querySelector(".chart")?.remove();
@@ -587,7 +590,8 @@ function renderLookup(d) {
   head.append(a, el("span", d.name || "", "n"), badge);
   if (holdings.includes(d.ticker)) head.append(el("span", "you own it", "n"));
   const price = el("div"); price.append(`$${d.price.toFixed(2)} · today `, pctEl(d.day), " · past month ", pctEl(d.month));
-  const kids = [head, price, el("h3", "Our signal"), el("div", `${d.action}: ${d.why}`)];
+  lookupChart = d.chart || null;
+  const kids = [head, ...(lookupChart ? [chartEl(lookupChart)] : []), price, el("h3", "Our signal"), el("div", `${d.action}: ${d.why}`)];
   kids.push(el("h3", "What the experts say"));
   if (d.experts?.length) { const ul = el("ul"); d.experts.forEach(x => ul.append(el("li", x))); kids.push(ul); }
   else kids.push(el("div", "No Wall Street analyst coverage (funds like SPY have none)."));
@@ -615,7 +619,7 @@ async function lookupTicker(t) {
   const file = `lookups/${t}.json`;
   let prev = null;
   try { prev = await readJson(file); } catch {}  // 404: never looked up
-  if (prev && !prev.error && Date.now() - new Date(prev.updated) < 3600000) { $("#q").value = ""; return renderLookup(prev); }  // under an hour old
+  if (prev && !prev.error && prev.chart && Date.now() - new Date(prev.updated) < 3600000) { $("#q").value = ""; return renderLookup(prev); }  // under an hour old
   btn.disabled = true; $("#q").value = "";
   const started = Date.now(), wait = () => lookupMsg(`Looking up ${t}… ${Math.round((Date.now() - started) / 1000)}s (usually about a minute)`);
   wait();
