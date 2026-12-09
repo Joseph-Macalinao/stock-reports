@@ -226,7 +226,8 @@ function enhance(root) {
     if (!card || card.classList.contains("card")) continue;
     card.classList.add("card");
     card.dataset.action = action.split(/\W/)[0];
-    const details = [...card.children].filter(e => e.tagName === "DIV");
+    // The expert line stays visible; the other detail lines open on tap.
+    const details = [...card.children].filter(e => e.tagName === "DIV" && !e.textContent.trim().startsWith("What the experts say"));
     details.forEach(d => d.classList.add("more"));
     if (details.length) {
       const hint = document.createElement("div");

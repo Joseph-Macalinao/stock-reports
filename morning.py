@@ -28,6 +28,10 @@ FEEDS = {
     "US": "https://news.google.com/rss/headlines/section/topic/NATION?hl=en-US&gl=US&ceid=US:en",
     "BUSINESS": "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-US&gl=US&ceid=US:en",
 }
+COMMENTARY_FEEDS = {  # market commentary for the "what the experts say" overview
+    "CNBC Markets": "https://www.cnbc.com/id/20910258/device/rss/rss.html",
+    "MarketWatch": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+}
 SP500_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SP500_CACHE = os.path.join(HERE, "sp500.csv")
@@ -200,6 +204,69 @@ def print_news(tickers_with_label):
             print(f"  - {h}")
 
 
+def analyst_view(t, days=30):
+    """Wall Street analysts on one stock (from Yahoo Finance): rating counts, price targets, recent rating changes.
+    Returns text lines, or [] for funds/ETFs and stocks without coverage."""
+    tk, lines = yf.Ticker(t), []
+    try:
+        r = tk.recommendations_summary
+        r = r[r["period"] == "0m"].iloc[0]
+        buy, hold, sell = int(r["strongBuy"] + r["buy"]), int(r["hold"]), int(r["sell"] + r["strongSell"])
+        if buy + hold + sell:
+            lines.append(f"ratings: {buy} Buy / {hold} Hold / {sell} Sell ({buy + hold + sell} analysts)")
+    except Exception:
+        pass
+    try:
+        pt = tk.analyst_price_targets
+        if pt and pt.get("mean") and pt.get("current"):
+            lines.append(f"price targets: average ${pt['mean']:.2f} ({(pt['mean'] / pt['current'] - 1) * 100:+.0f}% vs ${pt['current']:.2f}), "
+                         f"range ${pt['low']:.2f}-${pt['high']:.2f}")
+    except Exception:
+        pass
+    try:
+        ud = tk.upgrades_downgrades
+        idx = ud.index.tz_localize(None) if getattr(ud.index, "tz", None) else ud.index
+        recent = ud[idx >= pd.Timestamp.now() - pd.Timedelta(days=days)]
+        moves = {"up": "UPGRADE", "down": "DOWNGRADE", "init": "new coverage"}
+        key = recent[recent["Action"].isin(moves)]  # real rating changes first, then target changes
+        rows = pd.concat([key, recent[~recent["Action"].isin(moves)]]).head(4)
+        for d, x in rows.iterrows():
+            what = moves.get(x["Action"], f"{x.get('priceTargetAction', '') or 'kept'} target")
+            tgt = f", target ${x['currentPriceTarget']:.0f}" if x.get("currentPriceTarget") else ""
+            lines.append(f"{d:%b %-d}: {x['Firm']} {what} -> {x['ToGrade']}{tgt}")
+        if len(recent) > len(rows):
+            ups, downs = (recent["Action"] == "up").sum(), (recent["Action"] == "down").sum()
+            lines.append(f"(last {days} days: {len(recent)} analyst actions, {ups} upgrades, {downs} downgrades)")
+    except Exception:
+        pass
+    return lines
+
+
+def print_experts(tickers_with_label):
+    """'What the experts say' inputs for the user's stocks and the day's standouts."""
+    print("\n== WHAT THE ANALYSTS SAY (Yahoo Finance consensus; funds have none) ==")
+    seen = set()
+    for t, label in tickers_with_label:
+        if t in seen:
+            continue
+        seen.add(t)
+        lines = analyst_view(t)
+        print(f"  {t} ({label}): " + ("; ".join(lines) if lines else "no analyst coverage"))
+
+
+def print_commentary(n=8):
+    """Market commentary headlines with summaries, for the morning's expert overview."""
+    for name, url in COMMENTARY_FEEDS.items():
+        print(f"\n== MARKET COMMENTARY: {name} ==")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            for i in list(ET.fromstring(urllib.request.urlopen(req, timeout=15).read()).iter("item"))[:n]:
+                desc = re.sub(r"<[^>]+>", "", i.findtext("description") or "").strip()
+                print(f"  - {i.findtext('title')}" + (f" :: {desc[:200]}" if desc else ""))
+        except Exception as e:
+            print(f"  (feed unavailable: {e})")
+
+
 def load_picks():
     if not os.path.exists(PICKS):
         return []
@@ -357,6 +424,8 @@ def morning(watchlist):
     save_charts(data, watchlist + holdings + [t for _, t, *_ in picks])
     pick_set = {t for _, t, *_ in picks}
     print_news([(t, "HOLDING") for t in holdings if t not in pick_set] + [(t, a) for a, t, *_ in picks])
+    print_experts([(t, "YOU OWN") for t in holdings] + [(t, a) for a, t, *_ in picks])
+    print_commentary()
     print("\nSignals use the last close. Not financial advice - check news/earnings before acting.")
 
 
@@ -416,6 +485,7 @@ def evening(watchlist):
     ah = [(t, label) for t, label in ah if t not in seen]
     seen |= {t for t, _ in ah}
     print_news([(t, f"HOLDING {ch:+.1f}%") for t, _, ch in hold_moves if t not in seen] + ah + movers)
+    print_experts([(t, "YOU OWN") for t in holdings] + ah + movers)
 
 
 AH_STEEP = 3.0       # S&P 500 after-hours move worth flagging
@@ -637,6 +707,7 @@ def preclose():
               f"day range {rng} | volume {vol} | signal {s_['action'] + ' (' + s_['why'] + ')' if s_ else 'n/a'}")
         print(f"         earnings: {note or (f'next on {e:%b %-d} ({(e.normalize() - now.normalize()).days} days)' if e is not None else 'none scheduled / not a company')}")
     print_news([(t, "HOLDING") for t in holdings])
+    print_experts([(t, "YOU OWN") for t in holdings])
 
 
 def signals_json(watchlist):
