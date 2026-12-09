@@ -96,7 +96,7 @@
   .chart .chg span { color:var(--muted); font-weight:400; }
   .chart svg { display:block; width:112px; height:112px; margin-top:4px; background:#0b1120; border-radius:6px; }
   .chart .range { display:flex; justify-content:space-between; margin-top:2px; }
-  .chart .range button { background:none; border:0; color:var(--muted); font-size:11px; font-weight:700; padding:6px 2px; min-width:26px; }
+  .chart .range button { background:none; border:0; color:var(--muted); font-size:11px; font-weight:700; padding:9px 2px; min-width:26px; cursor:pointer; }
   .chart .range button[aria-pressed=true] { border-bottom:2px solid currentColor; }
   .chart .note { display:none; }
   .card::after { content:""; display:block; clear:both; }
@@ -216,7 +216,7 @@ function chartEl(s) {
 let chartData = {};
 function addCharts(data) {
   chartData = data;
-  for (const card of document.querySelectorAll("#report .card")) {
+  for (const card of document.querySelectorAll("#layout .card")  /* report + side columns */) {
     const s = data[cardInfo(card).ticker];
     card.querySelector(".chart")?.remove();
     if (s) card.insertBefore(chartEl(s), card.firstChild);  // first child so it floats beside the header
@@ -469,7 +469,7 @@ function addLive() {
   if (!signals || !current.endsWith("morning.html")) return;
   const mins = Math.round((Date.now() - new Date(signals.updated)) / 60000);
   const ago = mins < 1 ? "just now" : mins < 120 ? mins + " min ago" : Math.round(mins / 60) + " h ago";
-  for (const card of document.querySelectorAll("#report .card")) {
+  for (const card of document.querySelectorAll("#layout .card")  /* report + side columns */) {
     card.querySelector(".live")?.remove();
     const r = sigFor(cardInfo(card).ticker);
     if (!r) continue;
