@@ -87,7 +87,7 @@
   @media (min-width:980px) {
     main.wide { max-width:1320px; }
     #layout.three { grid-template-columns:250px minmax(0,1fr) 290px; grid-template-areas:"left main right"; align-items:start; }
-    #layout.three #leftcol, #layout.three #rightcol { position:sticky; top:150px; max-height:calc(100vh - 160px); overflow-y:auto; padding:0; }
+    #layout.three #leftcol, #layout.three #rightcol { position:sticky; top:150px; max-height:calc(100vh - 230px);  /* fitCols() sets the exact height */ overflow-y:auto; padding:0; }
     #layout.three #leftcol { padding-left:12px; } #layout.three #rightcol { padding-right:12px; }
   }
   /* Robinhood-style chart */
@@ -160,7 +160,7 @@
 const $ = s => document.querySelector(s);
 let reports = [];  // ["2026-12-08-morning.html", ...] newest first
 let current = "";  // report on screen
-const charts = fetch("charts.json", { cache: "no-cache" }).then(r => r.json()).catch(() => ({}));
+let charts = fetch("charts.json", { cache: "no-cache" }).then(r => r.json()).catch(() => ({}));
 
 // Robinhood-style square chart: price line, dotted start-price line, faint 50-day avg, 1D / 1W / 3M / 1Y switch.
 // Drawn as inline SVG (no third-party chart scripts).
@@ -289,6 +289,7 @@ async function show(file) {
     addCharts(await charts);
     if (file.endsWith("morning.html")) addLive();
     arrangePanels(file);
+    fitCols();
     applyFilter();
     $("#status").classList.add("hidden");
   } catch (e) {
@@ -552,7 +553,8 @@ $("#refresh").onclick = async () => {
       if (run.status !== "completed") { say(`Analyzing fresh prices… ${Math.round((Date.now() - started) / 1000)}s`); continue; }
       if (run.conclusion !== "success") throw new Error("the analysis job " + run.conclusion);
       await loadMine();
-      return say("Updated: see your stocks on the left and the \"Now\" line on each card (news is from this morning).");
+      try { const c = await readJson("charts.json"); charts = Promise.resolve(c); addCharts(c); } catch {}  // graphs: fresh prices too
+      return say("Updated: graphs, your stocks on the left and the \"Now\" line on each card (news is from this morning).");
     }
     say("Still running - check back in a minute.");
   } catch (e) {
@@ -630,6 +632,16 @@ async function lookupTicker(t) {
     lookupMsg("Lookup failed: " + err.message);
   } finally { btn.disabled = false; }
 }
+
+// Wide screens: side columns scroll on their own; end each one just above the fixed lookup bar, wherever it sits now
+function fitCols() {
+  const wide = matchMedia("(min-width:980px)").matches, bar = $("#ask").offsetHeight;
+  for (const c of [$("#leftcol"), $("#rightcol")])
+    c.style.maxHeight = wide ? innerHeight - Math.max(0, c.getBoundingClientRect().top) - bar - 12 + "px" : "";
+}
+addEventListener("scroll", fitCols, { passive: true });
+addEventListener("resize", fitCols);
+new ResizeObserver(fitCols).observe($("#ask"));
 
 (async () => {
   try {

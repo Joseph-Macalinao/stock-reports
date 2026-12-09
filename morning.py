@@ -736,6 +736,11 @@ def signals_json(watchlist):
            "scan": [row(r) for r in buys + sells]}
     with open(SIGNALS, "w") as f:
         json.dump(out, f, separators=(",", ":"))
+    try:  # fresh graphs for every stock already charted in the reports, plus the user's own
+        shown = list(json.load(open(CHARTS)))
+    except (OSError, ValueError):
+        shown = []
+    save_charts(data, [t for t in shown + holdings if closes(data, t) is not None])
     with open(os.path.join(SITE, "tickers.json"), "w") as f:  # for the app's search box
         json.dump(sorted([t, n] for t, (n, _) in names.items()), f, separators=(",", ":"))
     print(f"wrote {SIGNALS}: {len(out['holdings'])} holdings, {len(out['watchlist'])} watchlist, {len(out['scan'])} scan")
