@@ -42,7 +42,8 @@ SCAN_TOP = 8  # how many S&P 500 buys/sells to show
 SITE = os.path.join(HERE, "site") if os.path.isdir(os.path.join(HERE, "site")) else HERE
 CHARTS = os.path.join(SITE, "charts.json")      # 1y closes per ticker for the graphs
 HOLDINGS = os.path.join(SITE, "holdings.json")  # tickers the user owns, edited from the phone app
-SIGNALS = os.path.join(SITE, "signals.json")    # latest buy/sell/hold for the app's Live tab
+SIGNALS = os.path.join(SITE, "signals.json")
+NEWS = os.path.join(SITE, "news.json")          # top stories per ticker for the app's pop-out windows    # latest buy/sell/hold for the app's Live tab
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
 
@@ -187,11 +188,37 @@ def headlines(url, n=5):
         return [f"(feed unavailable: {e})"]
 
 
-def ticker_news(t, n=3):
+def news_links(t, n=3):
+    """Latest stories on one stock from Yahoo Finance: title, https link, outlet, date. [] if none or the feed fails."""
+    out = []
     try:
-        return [x["content"]["title"] for x in yf.Ticker(t).news[:n]]
+        for x in yf.Ticker(t).news[:n]:
+            c = x["content"]
+            url = ((c.get("canonicalUrl") or c.get("clickThroughUrl") or {}).get("url") or "")
+            out.append({"title": c["title"], "url": url if url.startswith("https://") else "",
+                        "source": (c.get("provider") or {}).get("displayName", ""), "date": (c.get("pubDate") or "")[:10]})
     except Exception:
-        return []
+        pass
+    return out
+
+
+def ticker_news(t, n=3):
+    return [x["title"] for x in news_links(t, n)]
+
+
+def save_news(tickers):
+    """Top 3 stories per stock into news.json, for the app's pop-out windows (one entry per ticker, newest wins)."""
+    try:
+        with open(NEWS) as f:
+            news = json.load(f)
+    except (OSError, ValueError):
+        news = {}
+    for t in sorted(set(tickers)):
+        items = news_links(t)
+        if items:
+            news[t] = items
+    with open(NEWS, "w") as f:
+        json.dump(news, f, separators=(",", ":"))
 
 
 def print_news(tickers_with_label):
@@ -438,6 +465,7 @@ def morning(watchlist):
     print_track_record(data, today)
     save_picks(today, [(a, t, p) for a, t, p, *_ in picks])
     save_charts(data, watchlist + holdings + [t for _, t, *_ in picks])
+    save_news(watchlist + holdings + [t for _, t, *_ in picks])
     pick_set = {t for _, t, *_ in picks}
     print_news([(t, "HOLDING") for t in holdings if t not in pick_set] + [(t, a) for a, t, *_ in picks])
     print_experts([(t, "YOU OWN") for t in holdings] + [(t, a) for a, t, *_ in picks])
@@ -497,6 +525,7 @@ def evening(watchlist):
     movers += [(t, f"{ch:+.1f}%") for t, _, ch in sp[:3] + sp[::-1][:3]]
     ah = print_after_hours(names, set(watchlist) | set(holdings))
     save_charts(data, watchlist + holdings + [t for t, _, _ in sp[:5] + sp[::-1][:5]])
+    save_news(watchlist + holdings + [t for t, _, _ in sp[:5] + sp[::-1][:5]])
     seen = {t for t, _ in movers}
     ah = [(t, label) for t, label in ah if t not in seen]
     seen |= {t for t, _ in ah}
@@ -746,7 +775,9 @@ def signals_json(watchlist):
         shown = list(json.load(open(CHARTS)))
     except (OSError, ValueError):
         shown = []
-    save_charts(data, [t for t in shown + holdings if closes(data, t) is not None])
+    charted = [t for t in shown + holdings if closes(data, t) is not None]
+    save_charts(data, charted)
+    save_news(charted)
     with open(os.path.join(SITE, "tickers.json"), "w") as f:  # for the app's search box
         json.dump(sorted([t, n] for t, (n, _) in names.items()), f, separators=(",", ":"))
     print(f"wrote {SIGNALS}: {len(out['holdings'])} holdings, {len(out['watchlist'])} watchlist, {len(out['scan'])} scan")
@@ -777,7 +808,7 @@ def lookup(t):
         except Exception:
             pass
     if "error" not in out:
-        out.update(name=name, experts=analyst_view(t), news=ticker_news(t, 5), chart=chart_series(data, [t]).get(t))
+        out.update(name=name, experts=analyst_view(t), news=news_links(t, 5), chart=chart_series(data, [t]).get(t))
     os.makedirs(os.path.join(SITE, "lookups"), exist_ok=True)
     path = os.path.join(SITE, "lookups", t + ".json")
     with open(path, "w") as f:
