@@ -47,9 +47,13 @@
   #search:focus { outline:2px solid var(--accent); border-color:transparent; }
   #refresh { background:var(--accent); color:#0b1120; border:0; border-radius:10px; padding:0 14px; font-size:15px; font-weight:700; cursor:pointer; white-space:nowrap; }
   #refresh:disabled { opacity:.6; }
-  #results { background:var(--card); border-radius:10px; margin-top:4px; }
-  #results button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); color:var(--fg); padding:12px; font-size:15px; cursor:pointer; }
-  #results button span { color:var(--muted); margin-left:8px; }
+  .results { background:var(--card); border-radius:10px; margin-top:4px; }
+  /* Ask bar suggestions open upward, above the bar */
+  #askResults { position:absolute; left:12px; right:12px; bottom:100%; margin:0 0 4px; max-height:50vh; overflow-y:auto;
+                border:1px solid var(--line); box-shadow:0 -4px 16px rgba(0,0,0,.4); }
+  #askResults:empty { display:none; }
+  .results button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); color:var(--fg); padding:12px; font-size:15px; cursor:pointer; }
+  .results button span { color:var(--muted); margin-left:8px; }
   .msg { font-size:13px; color:var(--muted); margin-top:6px; }
   .msg:empty { display:none; }
   /* Morning/Evening: left column (My Stocks + macro risks / what to watch tomorrow), report, right column (watchlist).
@@ -125,7 +129,7 @@
       <input id="search" type="search" autocomplete="off" placeholder="+ Add a stock you own" aria-label="Search to add a stock you own">
       <button id="refresh" type="button" aria-label="Refresh analysis">↻ Refresh</button>
     </div>
-    <div id="results"></div>
+    <div id="results" class="results"></div>
     <div id="msg" class="msg" role="status"></div>
   </div>
   <div id="status">Loading…</div>
@@ -143,6 +147,7 @@
   <input id="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Look up a company by ticker or name"
          placeholder="Look up a company, e.g. DIS or Disney">
   <button type="submit">Look up</button>
+  <div id="askResults" class="results" aria-label="Matching companies"></div>
 </form>
 <script>
 const $ = s => document.querySelector(s);
@@ -465,21 +470,24 @@ function addLive() {
   }
 }
 
-$("#search").addEventListener("input", () => {
-  const q = $("#search").value.trim(), Q = q.toUpperCase(), ql = q.toLowerCase();
-  if (!q) return $("#results").replaceChildren();
+// Autocomplete for both search bars: S&P 500 tickers/names as you type; a valid unknown ticker is offered as-is.
+function suggest(input, list, unknownNote, pick) {
+  const q = input.value.trim(), Q = q.toUpperCase().replace(/^\$/, ""), ql = q.toLowerCase();
+  if (!q) return list.replaceChildren();
   const hits = tickers.filter(([t, n]) => t.startsWith(Q) || n.toLowerCase().includes(ql))
     .sort((a, b) => (b[0] === Q) - (a[0] === Q) || a[0].length - b[0].length).slice(0, 6);
-  if (TICKER_RE.test(Q) && !hits.length) hits.push([Q, "add this ticker (not in the S&P 500 list)"]);
-  $("#results").replaceChildren(...hits.map(([t, n]) => {
+  if (TICKER_RE.test(Q) && !hits.length) hits.push([Q, unknownNote]);
+  list.replaceChildren(...hits.map(([t, n]) => {
     const b = document.createElement("button"), s = document.createElement("span");
     b.type = "button"; b.textContent = t; s.textContent = n; b.appendChild(s);
-    b.onclick = () => { $("#search").value = ""; $("#results").replaceChildren();
-      if (holdings.includes(t)) return say(`${t} is already in your stocks.`);
-      saveHoldings(l => l.includes(t) ? l : [...l, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`); };
+    b.onclick = () => { input.value = ""; list.replaceChildren(); pick(t); };
     return b;
   }));
-});
+}
+$("#search").addEventListener("input", () => suggest($("#search"), $("#results"), "add this ticker (not in the S&P 500 list)", t => {
+  if (holdings.includes(t)) return say(`${t} is already in your stocks.`);
+  saveHoldings(l => l.includes(t) ? l : [...l, t], `Added ${t}. Tap Refresh to analyze it now, or it's in the next report.`);
+}));
 
 let saving = false;
 async function saveHoldings(change, okMsg) {
@@ -577,13 +585,21 @@ function renderLookup(d) {
   kids.push(el("div", `Yahoo Finance data, ${mins < 1 ? "just now" : mins + " min ago"}. Mechanical signal, not financial advice.`, "foot"));
   lookupBox(...kids);
 }
+const loadTickers = async () => { if (!tickers.length) tickers = await fetch("tickers.json").then(r => r.json()).catch(() => []); };
+$("#q").addEventListener("input", async () => { await loadTickers(); suggest($("#q"), $("#askResults"), "look up this ticker", lookupTicker); });
 $("#ask").addEventListener("submit", async e => {
   e.preventDefault();
-  const q = $("#q").value.trim(), btn = $("#ask button");
-  if (!q || btn.disabled) return;
-  if (!tickers.length) tickers = await fetch("tickers.json").then(r => r.json()).catch(() => []);
+  const q = $("#q").value.trim();
+  if (!q) return;
+  await loadTickers();
+  $("#askResults").replaceChildren();
   const t = resolveTicker(q);
   if (!t) return lookupMsg(`Couldn't find "${q}". Try its ticker, e.g. DIS.`);
+  lookupTicker(t);
+});
+async function lookupTicker(t) {
+  const btn = $("#ask button[type=submit]");
+  if (btn.disabled) return;
   if (!token()) return lookupMsg("Tap ⚙️ and add your GitHub token to look up companies.");
   const file = `lookups/${t}.json`;
   let prev = null;
@@ -604,7 +620,7 @@ $("#ask").addEventListener("submit", async e => {
   } catch (err) {
     lookupMsg("Lookup failed: " + err.message);
   } finally { btn.disabled = false; }
-});
+}
 
 (async () => {
   try {
