@@ -462,9 +462,12 @@ def print_after_hours(names, mine):
 
 
 # ---------------- Every-2-hours watch + pre-close (stocks the user owns) ----------------
-WATCH_MOVE = 5.0     # % move since yesterday's close (incl. pre/after-hours) = critical
-WATCH_FAST = 3.0     # % move within the last 2 hours = critical
-WATCH_MARKET = 3.0   # S&P 500 (SPY) down this much today = critical for everything
+# Only truly extreme moves (user asked: "only if something crazy is happening"). From 5 years of S&P 500 data:
+# a 10%+ day happens about once every 2-3 years for a typical stock; SPY -5% days about once every 1-2 years.
+WATCH_MOVE = 10.0    # % move since yesterday's close (incl. pre/after-hours) = critical
+WATCH_FAST = 7.0     # % move within the last 2 hours = critical
+WATCH_MARKET = 5.0   # S&P 500 (SPY) down this much today = critical for everything
+WATCH_REPEAT = 5.0   # re-alert the same day only if the move grows by this many more points
 WATCH_STATE = os.path.join(HERE, "watch_state.json")  # what was already emailed today (kept off the public site)
 APP_URL = "https://joseph-macalinao.github.io/stock-reports/"
 EASTERN = "America/New_York"  # not "ET": that name is xml.etree.ElementTree here
@@ -524,7 +527,7 @@ def watch_alerts(holdings, moves, earnings, sent, now):
     Returns (alerts, new_sent)."""
     alerts, new = [], dict(sent)
     def fire(key, level, **a):
-        if key not in sent or level >= sent[key] + WATCH_MOVE:
+        if key not in sent or level >= sent[key] + WATCH_REPEAT:
             alerts.append(a)
             new[key] = level
     spy = moves.get("SPY")
@@ -541,12 +544,7 @@ def watch_alerts(holdings, moves, earnings, sent, now):
             fire(f"{t}:fast", abs(m_["fast"]), ticker=t, kind="drop" if m_["fast"] < 0 else "jump",
                  title=f"{t} moved {m_['fast']:+.1f}% in the last 2 hours",
                  detail=f"Now ${m_['last']:.2f} ({m_['day']:+.1f}% on the day) as of {m_['time']:%-I:%M %p} ET")
-        note = earnings_note(earnings.get(t), now)
-        if note:
-            fire(f"{t}:earnings:{earnings[t]:%Y-%m-%d}", 0, ticker=t, kind="event",
-                 title=f"{t}: big move possible - {note}",
-                 detail="Stocks often jump or drop 5-10% on earnings. Decide before the report whether to hold through it.")
-    return alerts, new
+    return alerts, new  # earnings aren't "crazy" on their own: the 2pm pre-close report covers them
 
 
 def alert_email(alerts, signals_by_ticker):
@@ -589,8 +587,7 @@ def watch():
         st = {}
     sent = st.get("sent", {}) if st.get("date") == str(now.date()) else {}
     moves = live_moves(holdings + ["SPY"], now)
-    earnings = {t: next_earnings(t) for t in holdings}
-    alerts, new = watch_alerts(holdings, moves, earnings, sent, now)
+    alerts, new = watch_alerts(holdings, moves, {}, sent, now)
     with open(WATCH_STATE.replace(".json", ".pending.json"), "w") as f:
         json.dump({"date": str(now.date()), "sent": new}, f)
     if alerts:
@@ -702,11 +699,13 @@ def _test():
     ern = {"AAA": pd.Timestamp("2026-01-06 16:05", tz=EASTERN), "BBB": pd.Timestamp("2026-01-07 07:00", tz=EASTERN),
            "CCC": pd.Timestamp("2026-01-20 16:00", tz=EASTERN)}
     al, new = watch_alerts(["AAA", "BBB", "CCC", "DDD"],
-                           {"AAA": mv(-6), "BBB": mv(1, fast=3.5), "CCC": mv(2), "DDD": mv(0.5), "SPY": mv(-3.2)}, ern, {}, now)
+                           {"AAA": mv(-12), "BBB": mv(1, fast=7.5), "CCC": mv(8, fast=4), "DDD": mv(0.5), "SPY": mv(-5.5)}, ern, {}, now)
     got = sorted(a["ticker"] + ":" + a["kind"] for a in al)
-    assert got == ["AAA:drop", "AAA:event", "BBB:event", "BBB:jump", "SPY:drop"], got  # CCC earnings too far, DDD quiet
-    al2, _ = watch_alerts(["AAA"], {"AAA": mv(-8)}, {}, new, now)   # -8 after -6 already sent: not 5 points worse
-    al3, _ = watch_alerts(["AAA"], {"AAA": mv(-11.5)}, {}, new, now)  # 5+ points worse: alert again
+    assert got == ["AAA:drop", "BBB:jump", "SPY:drop"], got  # CCC +8% isn't crazy; earnings alone never alert
+    quiet, _ = watch_alerts(["AAA"], {"AAA": mv(-6.5), "SPY": mv(-3.2)}, ern, {}, now)
+    assert not quiet  # today's JKHY-style -6.5% and a -3% market no longer email
+    al2, _ = watch_alerts(["AAA"], {"AAA": mv(-15)}, {}, new, now)    # -15 after -12 already sent: not 5 points worse
+    al3, _ = watch_alerts(["AAA"], {"AAA": mv(-17.5)}, {}, new, now)  # 5+ points worse: alert again
     assert not al2 and len(al3) == 1
     assert earnings_note(pd.Timestamp("2026-01-06 08:00", tz=EASTERN), now) is None  # this morning's report already happened
     global HOLDINGS
