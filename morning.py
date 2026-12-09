@@ -313,14 +313,9 @@ def print_track_record(data, today, days=30):
               f"average result {sum(results) / len(results):+.1f}%")
 
 
-def save_charts(data, tickers):
-    """Merge each ticker's last year of closes into charts.json (one entry per ticker, newest wins)."""
-    try:
-        with open(CHARTS) as f:
-            charts = json.load(f)
-    except (OSError, ValueError):
-        charts = {}
-    tickers = sorted(set(tickers))
+def chart_series(data, tickers):
+    """{ticker: graph data}: last year of daily closes, the past week hourly, the latest day in 5-minute steps."""
+    charts, tickers = {}, sorted(set(tickers))
     try:  # hourly prices so the 1-week chart is smooth; charts still work without them
         hourly = yf.download(tickers, period="5d", interval="1h", auto_adjust=True, progress=False, group_by="ticker")
     except Exception:
@@ -341,6 +336,17 @@ def save_charts(data, tickers):
             if len(prev):  # 1-day change is measured from the previous session's close, like a broker app
                 charts[t]["day"] = [round(float(x), 2) for x in d]
                 charts[t]["day_prev"] = round(float(prev.iloc[-1]), 2)
+    return charts
+
+
+def save_charts(data, tickers):
+    """Merge each ticker's graph data into charts.json (one entry per ticker, newest wins)."""
+    try:
+        with open(CHARTS) as f:
+            charts = json.load(f)
+    except (OSError, ValueError):
+        charts = {}
+    charts.update(chart_series(data, tickers))
     os.makedirs(os.path.dirname(CHARTS), exist_ok=True)
     with open(CHARTS, "w") as f:
         json.dump(charts, f, separators=(",", ":"))
@@ -771,7 +777,7 @@ def lookup(t):
         except Exception:
             pass
     if "error" not in out:
-        out.update(name=name, experts=analyst_view(t), news=ticker_news(t, 5))
+        out.update(name=name, experts=analyst_view(t), news=ticker_news(t, 5), chart=chart_series(data, [t]).get(t))
     os.makedirs(os.path.join(SITE, "lookups"), exist_ok=True)
     path = os.path.join(SITE, "lookups", t + ".json")
     with open(path, "w") as f:
