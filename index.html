@@ -131,7 +131,7 @@
          font-weight:600; margin-top:8px; cursor:pointer; white-space:nowrap; }
   .pop:hover, .pop:focus-visible { border-color:var(--accent); outline:none; }
   #lookup .lk-head .pop { margin:0 0 0 auto; } #lookup .lk-head .pop ~ .lk-x { margin-left:0; }
-  body.popped .tabs, body.popped #filters, body.popped #toolbar, body.popped #layout, body.popped #history, body.popped #ask,
+  body.popped .tabs, body.popped #filters, body.popped #toolbar, body.popped #layout, body.popped #history, body.popped #analysis, body.popped #ask,
   body.popped #gear, body.popped #status, body.popped .pop, body.popped .lk-x { display:none !important; }
   body.popped main { max-width:1100px; padding:12px 16px 32px; }
   #pop { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
@@ -153,6 +153,22 @@
   #pop .news ul { margin:0; padding-left:20px; } #pop .news a { font-size:18px; } #pop .news .src { font-size:13px; }
   #history a { display:block; background:var(--card); margin:8px 16px; padding:14px 16px; border-radius:10px; color:var(--fg); text-decoration:none; border:1px solid var(--line); }
   #history a span { color:var(--muted); font-size:13px; float:right; }
+  /* Self-analysis tab */
+  #analysis { padding:0 16px 16px; }
+  #analysis h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:20px 0 8px; }
+  #analysis .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
+  #analysis .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  #analysis .tile b { display:block; font-size:26px; }
+  #analysis .tile span, #analysis .sub { color:var(--muted); font-size:12px; }
+  #analysis table { width:100%; border-collapse:collapse; font-size:14px; }
+  #analysis th, #analysis td { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line); }
+  #analysis th:first-child, #analysis td:first-child { text-align:left; }
+  #analysis th { color:var(--muted); font-weight:600; font-size:12px; }
+  #analysis details { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:6px; padding:10px 12px; }
+  #analysis summary { cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+  #analysis .up { color:#4ade80; } #analysis .down { color:#f87171; }
+  #analysis ul { margin:0; padding-left:20px; } #analysis li { margin-bottom:8px; line-height:1.4; }
+  #analysis .panel { padding:4px 12px 10px; }
 </style>
 </head>
 <body>
@@ -163,6 +179,7 @@
     <button role="tab" data-tab="preclose" aria-selected="false">Pre-close</button>
     <button role="tab" data-tab="evening" aria-selected="false">Evening</button>
     <button role="tab" data-tab="history" aria-selected="false">History</button>
+    <button role="tab" data-tab="analysis" aria-selected="false">Self-analysis</button>
   </nav>
 </header>
 <div class="filters" id="filters">
@@ -193,6 +210,7 @@
     <div id="rightcol" class="hidden"><aside id="rightPanel" class="panel hidden" aria-label="Your watchlist"></aside></div>
   </div>
   <div id="history" class="hidden"></div>
+  <div id="analysis" class="hidden"></div>
 </main>
 <form id="ask">
   <input id="q" type="text" enterkeyhint="search" autocomplete="off" aria-label="Look up a company by ticker or name"
@@ -408,7 +426,7 @@ function label(f) {
 // Side panels: pull sections out of the report. New reports tag their rows (data-section); older ones are found by
 // heading text, taking the heading row and every row after it until the next section heading.
 const PANELS = { morning: { left: ["macro", "Macro risks"] }, evening: { left: ["tomorrow", "What to watch tomorrow"] } };
-const HEADINGS = { macro: /^macro risks/i, watchlist: /^your watchlist/i, tomorrow: /^what to watch tomorrow/i };
+const HEADINGS = { selfcheck: /^self.analysis/i, macro: /^macro risks/i, watchlist: /^your watchlist/i, tomorrow: /^what to watch tomorrow/i };
 const isHeading = tr => tr.querySelectorAll('[style*="uppercase"]').length === 1 && tr.textContent.trim().length < 80 && !tr.querySelector("table table");
 function sectionRows(root, key) {
   const tagged = [...root.querySelectorAll(`tr[data-section="${key}"]`)];
@@ -441,10 +459,11 @@ function arrangePanels(file) {
 
 function tab(name) {
   document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
-  const isHist = name === "history", isMorning = name === "morning";
+  const isSelf = name === "analysis", isHist = name === "history", isMorning = name === "morning";
   $("#history").classList.toggle("hidden", !isHist);
-  $("#filters").classList.toggle("hidden", isHist);
-  $("#report").classList.toggle("hidden", isHist);
+  $("#analysis").classList.toggle("hidden", !isSelf);
+  $("#filters").classList.toggle("hidden", isHist || isSelf);
+  $("#report").classList.toggle("hidden", isHist || isSelf);
   $("#toolbar").classList.toggle("hidden", !isMorning);
   $("#mine").classList.toggle("hidden", !isMorning);
   const three = name === "morning" || name === "evening";
@@ -453,6 +472,7 @@ function tab(name) {
   $("#leftcol").classList.toggle("hidden", !three);
   $("#rightcol").classList.toggle("hidden", !three);
   if (isMorning) loadMine();
+  if (isSelf) { showAnalysis(); return; }
   if (isHist) {
     $("#status").classList.add("hidden");
     $("#history").replaceChildren(...reports.map(f => {
@@ -468,6 +488,65 @@ function tab(name) {
   else { $("#report").replaceChildren(); $("#status").classList.remove("hidden"); $("#status").textContent = "No " + (name === "preclose" ? "pre-close" : name) + " report yet."; }
 }
 document.querySelector(".tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) tab(b.dataset.tab); });
+
+// Self-analysis tab: how this month's picks did (analysis.json from morning.py), by day, week and month,
+// plus what to change: Claude's own take from the latest evening report, then the automatic rule-of-thumb checks.
+async function showAnalysis() {
+  const box = $("#analysis"), st = $("#status");
+  st.textContent = "Loading…"; st.classList.remove("hidden"); box.replaceChildren();
+  let a;
+  try { const r = await fetch("analysis.json", { cache: "no-cache" }); if (!r.ok) throw new Error(r.status); a = await r.json(); }
+  catch (e) { st.textContent = "No self-analysis yet (" + e.message + "). It appears after the next report or Refresh."; return; }
+  st.classList.add("hidden");
+  const pct = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "%", tone = v => v > 0 ? "up" : v < 0 ? "down" : "";
+  const fmtDay = d => new Date(d + "T12:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const tile = (title, g) => { const t = el("div", null, "tile");
+    if (!g) { t.append(el("span", title), el("b", "–"), el("span", "no picks")); return t; }
+    t.append(el("span", title), el("b", g.hit + "% right", g.hit >= 50 ? "up" : "down"),
+      el("span", `${g.n} picks · avg ${pct(g.avg)} · vs market ${pct(g.vs_spy)}`)); return t; };
+  const days = a.days || [], lastDay = days[days.length - 1], lastWeek = (a.weeks || []).slice(-1)[0];
+  const month = new Date(a.month + "-15").toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const tiles = el("div", null, "tiles");
+  tiles.append(tile(lastDay ? "Latest day · " + fmtDay(lastDay.label) : "Latest day", lastDay), tile("This week", lastWeek),
+    tile(month, a.total), tile("BUY picks", a.buy), tile("SELL picks", a.sell));
+  box.append(el("h2", "Scorecard"), tiles,
+    el("div", `Each pick is scored from its pick price to the ${fmtDay(a.as_of)} close. A SELL is right when the price fell. ` +
+      "\"vs market\" = how much better than making the same bet on the whole S&P 500 (SPY).", "sub"));
+
+  // Claude's own read from the latest evening report
+  const ev = reports.find(f => f.endsWith("evening.html"));
+  if (ev) try {
+    const r = await fetch("reports/" + ev, { cache: "no-cache" });
+    const doc = sanitize(new DOMParser().parseFromString(darken(await r.text()), "text/html"));
+    const rows = sectionRows(doc.body, "selfcheck");
+    if (rows.length) { const p = el("div", null, "panel"), t = el("table"), tb = el("tbody");
+      rows.forEach(x => tb.appendChild(x)); t.appendChild(tb); p.append(t);
+      box.append(el("h2", "How I'd change my approach · " + label(ev).date), p); }
+  } catch {}
+  const ul = el("ul"); (a.lessons || []).forEach(x => ul.append(el("li", x)));
+  box.append(el("h2", "Automatic checks"), ul);
+
+  const table = (title, rows, fmt) => { const t = el("table"), h = t.createTHead().insertRow();
+    for (const c of [title, "Picks", "Right", "Avg", "vs market"]) h.append(el("th", c));
+    const b = t.createTBody();
+    for (const g of rows.slice().reverse()) { const r = b.insertRow();
+      r.append(el("td", fmt(g.label)), el("td", g.n), el("td", g.hit + "%", g.hit >= 50 ? "up" : "down"),
+        el("td", pct(g.avg), tone(g.avg)), el("td", pct(g.vs_spy), tone(g.vs_spy))); }
+    return t; };
+  box.append(el("h2", "By week"), table("Week of", a.weeks || [], fmtDay));
+  box.append(el("h2", "By day (tap for the picks)"));
+  for (const d of days.slice().reverse()) {
+    const det = el("details"), sum = el("summary");
+    sum.append(el("span", fmtDay(d.label)), el("span", `${d.hit}% right of ${d.n} · avg ${pct(d.avg)}`, d.hit >= 50 ? "up" : "down"));
+    const t = el("table"), b = t.createTBody();
+    for (const p of d.picks.slice().sort((x, y) => y.ret - x.ret)) { const r = b.insertRow();
+      r.append(el("td", `${p.action} ${p.ticker}`), el("td", pct(p.ret), tone(p.ret))); }
+    det.append(sum, t); box.append(det);
+  }
+  const list = (title, rs) => { box.append(el("h2", title)); const u = el("ul");
+    rs.forEach(p => u.append(el("li", `${p.action} ${p.ticker} (${fmtDay(p.date)}): ${pct(p.ret)}`))); box.append(u); };
+  list("Best picks this month", a.best || []); list("Worst picks this month", a.worst || []);
+}
 
 function cardInfo(card) {
   const a = card.querySelector("a");
