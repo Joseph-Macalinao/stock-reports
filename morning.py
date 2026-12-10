@@ -40,6 +40,7 @@ PICKS = os.path.join(HERE, "picks.csv")
 SCAN_TOP = 8  # how many S&P 500 buys/sells to show
 # Phone-app files. Locally they live in ./site; in the GitHub cloud refresh this script runs from the site repo itself.
 SITE = os.path.join(HERE, "site") if os.path.isdir(os.path.join(HERE, "site")) else HERE
+ANALYSIS = os.path.join(SITE, "analysis.json")  # the app's Self-analysis tab
 CHARTS = os.path.join(SITE, "charts.json")      # 1y closes per ticker for the graphs
 HOLDINGS = os.path.join(SITE, "holdings.json")  # tickers the user owns, edited from the phone app
 SIGNALS = os.path.join(SITE, "signals.json")
@@ -340,6 +341,100 @@ def print_track_record(data, today, days=30):
               f"average result {sum(results) / len(results):+.1f}%")
 
 
+def grade(rows):
+    """Scored picks -> {n, hit (% right), avg (% result), vs_spy (avg % better than the same bet on SPY)}."""
+    if not rows:
+        return None
+    n = len(rows)
+    return {"n": n, "hit": round(sum(r["ret"] > 0 for r in rows) / n * 100), "avg": round(sum(r["ret"] for r in rows) / n, 2),
+            "vs_spy": round(sum(r["ret"] - r["spy"] for r in rows) / n, 2)}
+
+
+def lessons(scored):
+    """Rule-of-thumb read of this month's results: what to change in the approach. Mechanical; the evening report adds Claude's own."""
+    g = grade(scored)
+    if not g:
+        return ["No picks scored yet this month."]
+    out = []
+    if g["n"] < 30:
+        out.append(f"Only {g['n']} picks scored so far: too few to trust a pattern. Keep the rules as they are and judge again at 30+.")
+    for a in ("BUY", "SELL"):
+        x = grade([r for r in scored if r["action"] == a])
+        if x and x["n"] >= 5 and x["hit"] < 45:
+            out.append(f"{a} picks are right only {x['hit']}% of the time ({x['n']} picks, average {x['avg']:+.1f}%): "
+                       f"make the {a} rules stricter or show fewer {a}s.")
+        elif x and x["n"] >= 5 and x["hit"] >= 60:
+            out.append(f"{a} picks are working ({x['hit']}% right, average {x['avg']:+.1f}%): keep them.")
+    if g["n"] >= 10 and g["vs_spy"] < -0.5:
+        out.append(f"Picks trail the same bet on the whole S&P 500 by {-g['vs_spy']:.1f}% on average: the signals add nothing "
+                   "over the market right now. Weight the market-weather filter more.")
+    elif g["n"] >= 10 and g["vs_spy"] > 0.5:
+        out.append(f"Picks beat the same bet on the S&P 500 by {g['vs_spy']:.1f}% on average: the stock choice is adding value.")
+    days = sorted({r["date"] for r in scored})
+    if len(days) >= 6:  # recent days vs earlier: is it getting better or worse?
+        old, new = grade([r for r in scored if r["date"] < days[-3]]), grade([r for r in scored if r["date"] >= days[-3]])
+        if new["hit"] <= old["hit"] - 15:
+            out.append(f"Getting worse: {new['hit']}% right in the last 3 pick days vs {old['hit']}% before. Check what changed in the market.")
+        elif new["hit"] >= old["hit"] + 15:
+            out.append(f"Getting better: {new['hit']}% right in the last 3 pick days vs {old['hit']}% before.")
+    repeats = {}
+    for r in sorted(scored, key=lambda r: r["date"]):
+        repeats.setdefault((r["ticker"], r["action"]), []).append(r)
+    for (t, a), rs in sorted(repeats.items()):
+        if len(rs) >= 2 and rs[-1]["ret"] < 0:
+            out.append(f"{a} {t} was picked on {len(rs)} days and is going the wrong way ({rs[-1]['ret']:+.1f}% since the latest): "
+                       "don't keep re-picking a stock that's moving against the signal.")
+    return out
+
+
+def self_analysis(data, today):
+    """Score every pick since the 1st of the month against the latest close, by day, by week and for the month.
+    Writes analysis.json for the app and returns it."""
+    month, spy = today[:8] + "01", closes(data, "SPY")
+    scored = []
+    for r in load_picks():
+        c = closes(data, r["ticker"])
+        if r["date"] < month or c is None or spy is None:
+            continue
+        before = spy[spy.index.date < dt.date.fromisoformat(r["date"])]  # pick price is the prior close: same for SPY
+        if len(before):
+            scored.append({**r, "ret": round(pick_return(r["action"], float(r["price"]), c.iloc[-1]), 2),
+                           "spy": round(pick_return(r["action"], float(before.iloc[-1]), float(spy.iloc[-1])), 2)})
+    by = lambda key: [{"label": k, **grade(rs), "picks": [{x: r[x] for x in ("ticker", "action", "ret")} for r in rs]}
+                      for k, rs in sorted(group(scored, key).items())]
+    out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "month": month[:7],
+           "as_of": str(spy.index[-1].date()) if spy is not None else today,
+           "total": grade(scored), "buy": grade([r for r in scored if r["action"] == "BUY"]),
+           "sell": grade([r for r in scored if r["action"] == "SELL"]),
+           "days": by(lambda r: r["date"]),
+           "weeks": by(lambda r: (dt.date.fromisoformat(r["date"]) - dt.timedelta(days=dt.date.fromisoformat(r["date"]).weekday())).isoformat()),
+           "best": sorted(scored, key=lambda r: -r["ret"])[:3], "worst": sorted(scored, key=lambda r: r["ret"])[:3],
+           "lessons": lessons(scored)}
+    with open(ANALYSIS, "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+    return out
+
+
+def group(rows, key):
+    out = {}
+    for r in rows:
+        out.setdefault(key(r), []).append(r)
+    return out
+
+
+def print_self_analysis(a):
+    pct = lambda g: f"{g['hit']}% right of {g['n']}, average {g['avg']:+.1f}%, vs same bet on SPY {g['vs_spy']:+.1f}%" if g else "none"
+    print(f"\n== SELF ANALYSIS (picks since {a['month']}-01, scored to the {a['as_of']} close) ==")
+    print(f"  MONTH: {pct(a['total'])}\n  BUYS:  {pct(a['buy'])}\n  SELLS: {pct(a['sell'])}")
+    for w in a["weeks"]:
+        print(f"  week of {w['label']}: {pct(w)}")
+    for d in a["days"]:
+        print(f"  {d['label']}: {pct(d)}")
+    print("  RULE-OF-THUMB LESSONS:")
+    for x in a["lessons"]:
+        print(f"   - {x}")
+
+
 def chart_series(data, tickers):
     """{ticker: graph data}: last year of daily closes, the past week hourly, the latest day in 5-minute steps."""
     charts, tickers = {}, sorted(set(tickers))
@@ -533,6 +628,7 @@ def evening(watchlist):
     seen |= {t for t, _ in ah}
     print_news([(t, f"HOLDING {ch:+.1f}%") for t, _, ch in hold_moves if t not in seen] + ah + movers)
     print_experts([(t, "YOU OWN") for t in holdings] + ah + movers)
+    print_self_analysis(self_analysis(data, today))
 
 
 AH_STEEP = 3.0       # S&P 500 after-hours move worth flagging
@@ -780,6 +876,7 @@ def signals_json(watchlist):
     charted = [t for t in shown + holdings if closes(data, t) is not None]
     save_charts(data, charted)
     save_news(charted)
+    self_analysis(data, dt.date.today().isoformat())
     with open(os.path.join(SITE, "tickers.json"), "w") as f:  # for the app's search box
         json.dump(sorted([t, n] for t, (n, _) in names.items()), f, separators=(",", ":"))
     print(f"wrote {SIGNALS}: {len(out['holdings'])} holdings, {len(out['watchlist'])} watchlist, {len(out['scan'])} scan")
@@ -885,6 +982,11 @@ def _test():
     finally:
         os.remove(PICKS)
         PICKS = real
+    rows = [{"date": f"2026-01-0{d}", "ticker": t, "action": a, "ret": x, "spy": 0.0}
+            for d, t, a, x in [(1, "AAA", "SELL", 1), (1, "BBB", "SELL", -2), (2, "AAA", "SELL", -3), (2, "CCC", "BUY", 4)]]
+    assert grade(rows) == {"n": 4, "hit": 50, "avg": 0.0, "vs_spy": 0.0}
+    assert any("SELL AAA was picked on 2 days" in x for x in lessons(rows)) and "too few" in lessons(rows)[0]
+    assert lessons([]) == ["No picks scored yet this month."]
     print("ok")
 
 
