@@ -26,6 +26,11 @@
   .tabs button[aria-selected=true] { color:#fff; border-color:#38bdf8; }
   .filters { padding:10px 16px; background:var(--bg); position:sticky; top:96px; z-index:1; }
   .filters button { border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:999px; padding:6px 14px; font-size:13px; white-space:nowrap; }
+  .filters .views { display:flex; border:1px solid var(--line); border-radius:999px; padding:2px; margin-right:6px; flex-shrink:0; }
+  .filters .views button { border:0; padding:4px 12px; }
+  .filters .views button[aria-pressed=true] { background:#22c55e; color:#0b1120; }
+  #shortPanel .note { font-size:12px; color:var(--muted); margin:0 0 8px; line-height:1.4; }
+  #shortPanel h3 { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:10px 0 6px; }
   .filters button[aria-pressed=true] { background:var(--accent); color:#0b1120; border-color:var(--accent); font-weight:600; }
   /* Ask bar, pinned to the bottom */
   main { padding-bottom:84px; }
@@ -193,6 +198,10 @@
   </nav>
 </header>
 <div class="filters" id="filters">
+  <div class="views" role="group" aria-label="Signal style">
+    <button type="button" data-v="long" aria-pressed="true">Long-term</button>
+    <button type="button" data-v="short" aria-pressed="false">Short-term</button>
+  </div>
   <button aria-pressed="true" data-f="ALL">All</button>
   <button aria-pressed="false" data-f="BUY">Buy</button>
   <button aria-pressed="false" data-f="SELL">Sell</button>
@@ -214,6 +223,7 @@
   <div id="layout">
     <div id="leftcol" class="hidden">
       <aside id="mine" class="hidden" aria-label="My stocks"><h2>My Stocks</h2><div id="minelist"></div></aside>
+      <aside id="shortPanel" class="panel hidden" aria-label="Short-term setups"></aside>
       <aside id="leftPanel" class="panel hidden" aria-label="Report summary"></aside>
     </div>
     <div id="report"></div>
@@ -396,6 +406,11 @@ async function show(file) {
     const body = sanitize(new DOMParser().parseFromString(darken(await r.text()), "text/html"));
     current = file;
     $("#report").replaceChildren(...body.childNodes);
+    if (!token()) {  // a friend's device: the report's own-stocks parts are about the owner's stocks
+      sectionRows($("#report"), "yours").forEach(r => r.remove());
+      if (file.endsWith("preclose.html")) $("#report").replaceChildren(el("p",
+        "The pre-close check covers the site owner's own stocks, so it's hidden on this device. Your stocks are under Morning.", "msg"));
+    }
     enhance($("#report"));
     addCharts(await charts);
     if (file.endsWith("morning.html")) addLive();
@@ -415,6 +430,7 @@ function applyFilter() {
 }
 $("#filters").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v) return setView(b.dataset.v);
   if (b.dataset.f === "EXPAND") {
     const open = b.getAttribute("aria-pressed") !== "true";
     b.setAttribute("aria-pressed", open);
@@ -423,7 +439,7 @@ $("#filters").addEventListener("click", e => {
     return;
   }
   filter = b.dataset.f;
-  document.querySelectorAll("#filters button:not([data-f=EXPAND])").forEach(x => x.setAttribute("aria-pressed", x === b));
+  document.querySelectorAll("#filters button[data-f]:not([data-f=EXPAND])").forEach(x => x.setAttribute("aria-pressed", x === b));
   applyFilter();
 });
 
@@ -436,7 +452,7 @@ function label(f) {
 // Side panels: pull sections out of the report. New reports tag their rows (data-section); older ones are found by
 // heading text, taking the heading row and every row after it until the next section heading.
 const PANELS = { morning: { left: ["macro", "Macro risks"] }, evening: { left: ["tomorrow", "What to watch tomorrow"] } };
-const HEADINGS = { selfcheck: /^self.analysis/i, macro: /^macro risks/i, watchlist: /^your watchlist/i, tomorrow: /^what to watch tomorrow/i };
+const HEADINGS = { yours: /^your stocks/i, selfcheck: /^self.analysis/i, macro: /^macro risks/i, watchlist: /^your watchlist/i, tomorrow: /^what to watch tomorrow/i };
 const isHeading = tr => tr.querySelectorAll('[style*="uppercase"]').length === 1 && tr.textContent.trim().length < 80 && !tr.querySelector("table table");
 function sectionRows(root, key) {
   const tagged = [...root.querySelectorAll(`tr[data-section="${key}"]`)];
@@ -476,6 +492,7 @@ function tab(name) {
   $("#report").classList.toggle("hidden", isHist || isSelf);
   $("#toolbar").classList.toggle("hidden", !isMorning);
   $("#mine").classList.toggle("hidden", !isMorning);
+  renderShort();
   const three = name === "morning" || name === "evening";
   $("#layout").classList.toggle("three", three);
   document.querySelector("main").classList.toggle("wide", three);
@@ -576,7 +593,7 @@ const say = t => $("#msg").textContent = t;
 
 const token = () => { try { return localStorage.getItem("ghToken") || ""; } catch { return ""; } };
 $("#gear").onclick = () => {
-  const t = prompt("Paste your GitHub token (fine-grained, stock-reports repo only: Contents + Actions read/write). " +
+  const t = prompt("Site owner only. Paste your GitHub token (fine-grained, stock-reports repo only: Contents + Actions read/write). " +
                    "It stays on this device. Leave empty to remove it.", token() ? "(saved - edit to replace)" : "");
   if (t === null || t.startsWith("(saved")) return;
   try { t.trim() ? localStorage.setItem("ghToken", t.trim()) : localStorage.removeItem("ghToken"); } catch {}
@@ -605,15 +622,47 @@ async function readJson(file, onlyIfChanged = false) {
   return (await fetch(file, { cache: "no-cache" })).json();
 }
 
+// No token = someone else's phone (a friend): their list lives only in this browser and never touches the owner's.
+const localList = () => { try { return JSON.parse(localStorage.getItem("myStocks") || "[]").filter(t => TICKER_RE.test(t)); } catch { return []; } };
 async function loadMine() {
   if (!tickers.length) fetch("tickers.json").then(r => r.json()).then(t => tickers = t).catch(() => {});
-  try { holdings = await readJson("holdings.json"); } catch (e) { if (token()) say("Couldn't load your stocks: " + e.message); }
+  if (token()) { try { holdings = await readJson("holdings.json"); } catch (e) { say("Couldn't load your stocks: " + e.message); } }
+  else holdings = localList();
   try { signals = await readJson("signals.json"); } catch {}
-  if (!token()) say("Tap ⚙️ and add your GitHub token to add stocks and refresh.");
-  renderMine(); addLive();
+  if (!token()) say("Your list is saved on this phone only. Signals update a few times a day.");
+  renderMine(); addLive(); renderShort();
 }
 
-const sigFor = t => signals && [...(signals.holdings || []), ...(signals.watchlist || []), ...(signals.scan || [])].find(r => r.ticker === t);
+const sigFor = t => signals && [...(signals.holdings || []), ...(signals.watchlist || []), ...(signals.scan || []), ...(signals.all || [])].find(r => r.ticker === t);
+// Long-term = the momentum signals the reports use; Short-term = ~1-week swing setups (shortterm_backtest.py).
+let view = (() => { try { return localStorage.getItem("view") || "long"; } catch { return "long"; } })();
+const shown = r => view === "short" ? { action: r.st || "HOLD", why: r.st_why || "short-term signal not computed yet" } : { action: r.action, why: r.why };
+function setView(v) {
+  view = v; try { localStorage.setItem("view", v); } catch {}
+  document.querySelectorAll("#filters [data-v]").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
+  renderMine(); addLive(); renderShort();
+}
+document.querySelectorAll("#filters [data-v]").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === view));
+function renderShort() {
+  const p = $("#shortPanel"), on = view === "short" && !$("#mine").classList.contains("hidden") && signals?.all;
+  p.classList.toggle("hidden", !on);
+  if (!on) return;
+  const rows = act => signals.all.filter(r => r.st === act).sort((a, b) => act === "BUY" ? a.day - b.day : b.day - a.day).slice(0, 8);
+  const item = r => {
+    const d = el("div", null, "hold"), top = el("div", null, "t"), sub = el("div", null, "s"), b = el("span", r.st, "badge");
+    const a = el("a", r.ticker); a.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(r.ticker); a.target = "_blank"; a.rel = "noopener";
+    a.style.color = "inherit"; top.append(a, el("span", r.name || "", "n"));
+    b.style.background = COLORS[r.st]; sub.append(b, pctEl(r.day));
+    d.append(top, sub, el("div", `$${r.price.toFixed(2)} · ${r.st_why}`, "why"));
+    d.onclick = e => { if (!e.target.closest("a")) d.classList.toggle("open"); };
+    return d;
+  };
+  const buys = rows("BUY"), sells = rows("SELL");
+  p.replaceChildren(el("h2", "Short-term setups (about 1 week)"),
+    el("p", "Riskier swing trades: a slight edge in the past, right only about 53% of the time. The report below uses long-term signals.", "note"),
+    el("h3", "Buy the drop"), ...(buys.length ? buys.map(item) : [el("p", "None today.", "note")]),
+    el("h3", "Sell the bounce"), ...(sells.length ? sells.map(item) : [el("p", "None today.", "note")]));
+}
 const pctEl = d => { const b = document.createElement("b"); b.style.color = d >= 0 ? "#4ade80" : "#f87171"; b.textContent = (d >= 0 ? "+" : "") + d.toFixed(1) + "%"; return b; };
 
 function renderMine() {
@@ -625,9 +674,11 @@ function renderMine() {
     top.appendChild(x);
     const sub = document.createElement("div"), badge = document.createElement("span"), why = document.createElement("div");
     sub.className = "s"; badge.className = "badge"; why.className = "why";
-    badge.textContent = r ? r.action : "NEW"; badge.style.background = COLORS[r?.action] || "#475569";
+    const v = r && shown(r);
+    badge.textContent = v ? v.action : "NEW"; badge.style.background = COLORS[v?.action] || "#475569";
     sub.appendChild(badge); if (r) sub.appendChild(pctEl(r.day));
-    why.textContent = r ? `$${r.price.toFixed(2)} · ${r.why}` : "Not analyzed yet - tap Refresh.";
+    why.textContent = r ? `$${r.price.toFixed(2)} · ${v.why}` : token() ? "Not analyzed yet - tap Refresh." :
+      "Not analyzed yet: only S&P 500 stocks are covered here, and new ones show up after the next update.";
     row.append(top, sub, why);
     row.onclick = () => row.classList.toggle("open");
     return row;
@@ -645,9 +696,9 @@ function addLive() {
     card.querySelector(".live")?.remove();
     const r = sigFor(cardInfo(card).ticker);
     if (!r) continue;
-    const d = document.createElement("div"), b = document.createElement("b");
-    d.className = "live"; b.textContent = r.action; b.style.color = COLORS[r.action] === "#64748b" ? "#cbd5e1" : COLORS[r.action];
-    d.append(`Now (${ago}): `, b, ` · $${r.price.toFixed(2)} · `, pctEl(r.day));
+    const d = document.createElement("div"), b = document.createElement("b"), v = shown(r);
+    d.className = "live"; b.textContent = v.action; b.style.color = COLORS[v.action] === "#64748b" ? "#cbd5e1" : COLORS[v.action];
+    d.append(`Now${view === "short" ? ", short-term" : ""} (${ago}): `, b, ` · $${r.price.toFixed(2)} · `, pctEl(r.day));
     card.appendChild(d);
   }
 }
@@ -673,7 +724,11 @@ $("#search").addEventListener("input", () => suggest($("#search"), $("#results")
 
 let saving = false;
 async function saveHoldings(change, okMsg) {
-  if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
+  if (!token()) {
+    holdings = change(holdings);
+    try { localStorage.setItem("myStocks", JSON.stringify(holdings)); } catch { return say("Couldn't save on this phone (private browsing?)."); }
+    renderMine(); return say(okMsg.replace(/ Tap Refresh.*/, ""));
+  }
   const prev = holdings;
   holdings = change(holdings); renderMine(); say("Saving…");  // show it right away
   saving = true;
@@ -713,7 +768,7 @@ document.addEventListener("visibilitychange", sync);
 window.addEventListener("focus", sync);
 
 $("#refresh").onclick = async () => {
-  if (!token()) return say("Tap ⚙️ and add your GitHub token first.");
+  if (!token()) return say("Refresh is for the site owner. Signals update on their own a few times a day.");
   const btn = $("#refresh"), started = Date.now();
   btn.disabled = true; say("Starting a fresh analysis…");
   try {
@@ -777,7 +832,8 @@ function renderLookup(d) {
   head.append(pop);
   const price = el("div"); price.append(`$${d.price.toFixed(2)} · today `, pctEl(d.day), " · past month ", pctEl(d.month));
   lookupChart = d.chart || null;
-  const kids = [head, ...(lookupChart ? [chartEl(lookupChart)] : []), price, el("h3", "Our signal"), el("div", `${d.action}: ${d.why}`)];
+  const kids = [head, ...(lookupChart ? [chartEl(lookupChart)] : []), price, el("h3", "Our signal"), el("div", `Long-term: ${d.action}: ${d.why}`),
+    ...(d.st ? [el("div", `Short-term: ${d.st}: ${d.st_why}`)] : [])];
   kids.push(el("h3", "What the experts say"));
   if (d.experts?.length) { const ul = el("ul"); d.experts.forEach(x => ul.append(el("li", x))); kids.push(ul); }
   else kids.push(el("div", "No Wall Street analyst coverage (funds like SPY have none)."));
