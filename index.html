@@ -7,7 +7,12 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Stocks">
 <meta name="theme-color" content="#0f172a">
+<!-- Reports come from news (untrusted): even if something slipped past sanitize(), it can only talk to this site and GitHub. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Stock Reports</title>
 <style>
   :root { --bg:#0b1120; --fg:#e2e8f0; --muted:#94a3b8; --card:#111827; --line:#1f2937; --accent:#38bdf8; color-scheme:dark; }
@@ -173,7 +178,7 @@
 </head>
 <body>
 <header>
-  <h1>📈 Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button></h1>
+  <h1><img src="icon.svg" alt="" width="24" height="24" style="vertical-align:-5px;margin-right:6px">Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button></h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="morning" aria-selected="true">Morning</button>
     <button role="tab" data-tab="preclose" aria-selected="false">Pre-close</button>
@@ -337,11 +342,11 @@ function darken(html) {
 
 // Reports are generated from news headlines (untrusted): strip anything executable before showing.
 function sanitize(doc) {
-  doc.querySelectorAll("script,iframe,object,embed,form,link,meta,style").forEach(e => e.remove());
+  doc.querySelectorAll("script,iframe,object,embed,form,link,meta,style,base").forEach(e => e.remove());
   doc.querySelectorAll("*").forEach(el => {
     for (const a of [...el.attributes]) {
       const v = a.value.trim().toLowerCase();
-      if (a.name.startsWith("on") || ((a.name === "href" || a.name === "src") && !v.startsWith("https://") && !v.startsWith("#")))
+      if (a.name.startsWith("on") || (/^(href|src|srcset|xlink:href|action|formaction|poster)$/.test(a.name) && !v.startsWith("https://") && !v.startsWith("#")))
         el.removeAttribute(a.name);
     }
     if (el.tagName === "A") { el.target = "_blank"; el.rel = "noopener"; }
