@@ -94,6 +94,27 @@ def signal(price, sma50, sma200, r, leader=False, paused=False):
     return "HOLD", "no edge"
 
 
+SHORT_DROP = -5.0  # %: a one-day drop this big inside an uptrend is a short-term BUY
+
+
+def short_signal(c):
+    """Short-term (about 1 week) swing signal for the app's Short-term view. Chosen by shortterm_backtest.py
+    (S&P 500, 2016-2026, vs the average stock over the next week):
+    BUY = 5%+ one-day drop inside an uptrend: +0.5%, right 53% of the time, 8 of 10 full years;
+    SELL = sharp bounce (2-day RSI > 90) inside a downtrend: lagged by 0.26%, right 53%.
+    Breakouts (20-day highs) lost money, so they're not used. No market-weather pause: both did better in weak markets.
+    Thin edges: a slight tilt of the odds, not a sure thing."""
+    if c is None or len(c) < 200:
+        return None
+    price, sma50, sma200 = c.iloc[-1], c.tail(50).mean(), c.tail(200).mean()
+    day = (price / c.iloc[-2] - 1) * 100
+    if price > sma200 and sma50 > sma200 and day <= SHORT_DROP:
+        return "BUY", f"fell {day:.1f}% in a day inside an uptrend - sharp drops in healthy stocks tend to bounce a little within a week"
+    if price < sma200 and sma50 < sma200 and rsi(c, 2) > 90:
+        return "SELL", "sharp bounce inside a downtrend - these tend to fade within a week"
+    return "HOLD", "no short-term setup"
+
+
 def momentum(c):
     """12-1 momentum: return from 12 months ago to 1 month ago (skips the most recent month). None if too short."""
     return float(c.iloc[-22] / c.iloc[-253] - 1) if len(c) >= 253 else None
@@ -860,13 +881,16 @@ def signals_json(watchlist):
     data = download(list(names) + watchlist + holdings + ["SPY"], "2y")
     leaders = momentum_leaders(data, names)
     buys, sells, _, _ = scan_sp500(data, names, watchlist + holdings, leaders)
-    row = lambda r: {"ticker": r[1], "action": r[0], "price": round(float(r[2]), 2), "day": round(float(r[3]), 2),
-                     "month": round(float(r[4]), 2), "rsi": round(float(r[5])), "why": r[6],
-                     "name": names.get(r[1], ("",))[0]}
+    def row(r):
+        st, st_why = short_signal(closes(data, r[1])) or ("HOLD", "not enough history")
+        return {"ticker": r[1], "action": r[0], "price": round(float(r[2]), 2), "day": round(float(r[3]), 2),
+                "month": round(float(r[4]), 2), "rsi": round(float(r[5])), "why": r[6],
+                "name": names.get(r[1], ("",))[0], "st": st, "st_why": st_why}
     out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "buys_paused": leaders[3],
            "holdings": [row(r) for r in analyze(data, holdings, leaders)],
            "watchlist": [row(r) for r in analyze(data, watchlist, leaders)],
-           "scan": [row(r) for r in buys + sells]}
+           "scan": [row(r) for r in buys + sells],
+           "all": [row(r) for r in analyze(data, list(names), leaders)]}  # every S&P 500 stock: friends' lists, Short-term view
     with open(SIGNALS, "w") as f:
         json.dump(out, f, separators=(",", ":"))
     try:  # fresh graphs for every stock already charted in the reports, plus the user's own
@@ -896,6 +920,7 @@ def lookup(t):
         a, _, p, d1, m1, r, why = rows[0]
         out.update(action=a, price=round(float(p), 2), day=round(float(d1), 2), month=round(float(m1), 2),
                    rsi=round(float(r)), why=why)
+        out["st"], out["st_why"] = short_signal(closes(data, t)) or ("HOLD", "not enough history")
     elif closes(data, t) is None:
         out["error"] = "No price data found. Check the ticker."
     else:
@@ -930,6 +955,11 @@ def _test():
     assert market_weather({}) is None
     c = pd.Series(np.arange(1, 301, dtype=float))  # 300 days, steady climb
     assert round(momentum(c), 6) == round(c.iloc[-22] / c.iloc[-253] - 1, 6) and momentum(c[:200]) is None
+    up = pd.Series(np.arange(100, 400, dtype=float))
+    assert short_signal(up)[0] == "HOLD" and short_signal(up[:150]) is None
+    assert short_signal(pd.concat([up, pd.Series([up.iloc[-1] * 0.94])], ignore_index=True))[0] == "BUY"  # -6% in uptrend
+    dn = pd.Series(np.arange(400, 100, -1, dtype=float))
+    assert short_signal(pd.concat([dn, pd.Series([110.0, 125.0])], ignore_index=True))[0] == "SELL"  # hard bounce in downtrend
     assert signal(110, 105, 100, 80) == ("HOLD", "running hot (RSI > 75) - hold, don't chase")
     assert signal(90, 95, 100, 80)[0] == "SELL"  # downtrend + hard bounce is still a SELL
     assert signal(90, 95, 100, 60)[0] == "SELL"
