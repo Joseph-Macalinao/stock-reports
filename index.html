@@ -139,6 +139,11 @@
   body.popped .tabs, body.popped #filters, body.popped #toolbar, body.popped #layout, body.popped #history, body.popped #analysis, body.popped #ask,
   body.popped #gear, body.popped #status, body.popped .pop, body.popped .lk-x { display:none !important; }
   body.popped main { max-width:1100px; padding:12px 16px 32px; }
+  #close { display:none; float:right; background:#1e293b; color:var(--fg); border:1px solid #334155; border-radius:999px;
+            font-size:15px; min-height:44px; padding:0 18px; cursor:pointer; }
+  body.popped #close { display:inline-block; float:none; margin-left:auto; }
+  body.popped h1 { display:flex; align-items:center; padding:8px 0; }
+  body.popped header { position:sticky; top:0; z-index:10; background:var(--bg); }
   #pop { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
   #pop::after { content:""; display:block; clear:both; }
   #pop .chart { float:none; width:100%; margin:0 0 16px; }
@@ -178,7 +183,7 @@
 </head>
 <body>
 <header>
-  <h1><img src="icon.svg" alt="" width="24" height="24" style="vertical-align:-5px;margin-right:6px">Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button></h1>
+  <h1><img src="icon.svg" alt="" width="24" height="24" style="vertical-align:-5px;margin-right:6px">Stock Reports <button id="gear" type="button" aria-label="GitHub token settings">⚙️</button><button id="close" type="button">✕ Close</button></h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="morning" aria-selected="true">Morning</button>
     <button role="tab" data-tab="preclose" aria-selected="false">Pre-close</button>
@@ -834,6 +839,8 @@ new ResizeObserver(fitCols).observe($("#ask"));
 function popOut(p) {
   // v=: a new link each time, so a reused window really reloads (a hash-only change wouldn't) and skips cached copies
   const url = "./?pop=" + encodeURIComponent(p.ticker) + "&v=" + Date.now() + "#" + encodeURIComponent(JSON.stringify(p));
+  // Phones show a "window" as a whole new tab with no way back: stay in this tab there; Close (or Back) returns.
+  if (matchMedia("(max-width:800px), (pointer:coarse)").matches) return location.assign(url);
   if (!window.open(url, "pop-" + p.ticker, "popup,width=1000,height=860")) alert("Your browser blocked the pop-out window. Allow pop-ups for this site and tap Pop out again.");
 }
 function popCard(card) {
@@ -842,6 +849,11 @@ function popCard(card) {
   popOut({ ticker, html: c.innerHTML, chart: chartData[ticker] || null, range: r });
 }
 function showPop(t) {
+  $("#close").onclick = () => {
+    if (window.opener) return window.close();             // a real pop-up window (computer)
+    if (history.length > 1) return history.back();        // phone: opened in this tab
+    location.href = "./";                                  // opened from a saved link
+  };
   document.body.classList.add("popped");
   document.title = `${t} · Stock Reports`;
   let p = null;
