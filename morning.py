@@ -144,6 +144,7 @@ def short_review(data, days=20):
     return {"since": str(spy.index[-days - 1].date()), "total": grade(rows),
             "buy": grade([r for r in rows if r["action"] == "BUY"]), "sell": grade([r for r in rows if r["action"] == "SELL"]),
             "open": sum(r["days"] < SHORT_HOLD for r in rows),
+            "picks": [{x: r[x] for x in ("date", "ticker", "action", "ret", "spy", "days")} for r in rows],  # app's drill-down
             "best": top(lambda r: -r["ret"]), "worst": top(lambda r: r["ret"])}
 
 
@@ -453,7 +454,7 @@ def self_analysis(data, today):
         if len(before):
             scored.append({**r, "ret": round(pick_return(r["action"], float(r["price"]), c.iloc[-1]), 2),
                            "spy": round(pick_return(r["action"], float(before.iloc[-1]), float(spy.iloc[-1])), 2)})
-    by = lambda key: [{"label": k, **grade(rs), "picks": [{x: r[x] for x in ("ticker", "action", "ret")} for r in rs]}
+    by = lambda key: [{"label": k, **grade(rs), "picks": [{x: r[x] for x in ("date", "ticker", "action", "ret", "spy")} for r in rs]}
                       for k, rs in sorted(group(scored, key).items())]
     out = {"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "month": month[:7],
            "as_of": str(spy.index[-1].date()) if spy is not None else today,

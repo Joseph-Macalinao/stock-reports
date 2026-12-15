@@ -184,6 +184,14 @@
   #analysis .up { color:#4ade80; } #analysis .down { color:#f87171; }
   #analysis ul { margin:0; padding-left:20px; } #analysis li { margin-bottom:8px; line-height:1.4; }
   #analysis .panel { padding:4px 12px 10px; }
+  #analysis .tile > button { all:unset; display:block; width:100%; cursor:pointer; }
+  #analysis .tile > button:focus-visible { outline:2px solid var(--muted); outline-offset:4px; border-radius:4px; }
+  #analysis .tile:has(> button):hover { border-color:var(--muted); }
+  #analysis .tile.open { grid-column:1 / -1; }
+  #analysis .tile .more { display:none; margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+  #analysis .tile.open .more { display:block; }
+  #analysis .tile .more ul { margin:6px 0 10px; } #analysis .tile .more li { margin-bottom:4px; font-size:13px; }
+  #analysis .tile .more table { font-size:13px; } #analysis .tile .more td { padding:4px 6px; }
 </style>
 </head>
 <body>
@@ -527,22 +535,60 @@ async function showAnalysis() {
   st.classList.add("hidden");
   const pct = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "%", tone = v => v > 0 ? "up" : v < 0 ? "down" : "";
   const fmtDay = d => new Date(d + "T12:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-  const tile = (title, g) => { const t = el("div", null, "tile");
-    if (!g) { t.append(el("span", title), el("b", "–"), el("span", "no picks")); return t; }
-    t.append(el("span", title), el("b", g.hit + "% right", g.hit >= 50 ? "up" : "down"),
-      el("span", `${g.n} picks · avg ${pct(g.avg)} · vs market ${pct(g.vs_spy)}`)); return t; };
+  // Tap a scorecard: it widens to a full row with a deeper read and every pick behind it; tap again to close.
+  const tile = (title, g, picks) => {
+    if (!g) { const t = el("div", null, "tile"); t.append(el("span", title), el("b", "–"), el("span", "no picks")); return t; }
+    const t = el("div", null, "tile"), face = picks?.length ? el("button") : el("div");
+    face.append(el("span", title), el("b", g.hit + "% right", g.hit >= 50 ? "up" : "down"),
+      el("span", `${g.n} picks · avg ${pct(g.avg)} · vs market ${pct(g.vs_spy)}`));
+    t.append(face);
+    if (picks?.length) { const more = el("div", null, "more"); let built = false;
+      face.type = "button"; face.setAttribute("aria-expanded", "false");
+      face.onclick = () => { if (!built) { more.append(...deepDive(picks)); built = true; }
+        face.setAttribute("aria-expanded", t.classList.toggle("open")); };
+      t.append(more); }
+    return t; };
+  const deepDive = picks => {
+    const ps = picks.slice().sort((x, y) => y.ret - x.ret), n = ps.length, avg = xs => xs.reduce((s, x) => s + x, 0) / (xs.length || 1);
+    const wins = ps.filter(p => p.ret > 0), losses = ps.filter(p => p.ret <= 0), mid = ps[Math.floor(n / 2)].ret;
+    const beat = ps.filter(p => p.ret - p.spy > 0).length, total = ps.reduce((s, p) => s + p.ret, 0);
+    const counts = {}; ps.forEach(p => counts[p.ticker] = (counts[p.ticker] || 0) + 1);
+    const repeats = Object.entries(counts).filter(([, c]) => c > 1).sort((a, b) => b[1] - a[1]);
+    const notes = [`${wins.length} right, ${losses.length} wrong · typical (median) result ${pct(mid)}`,
+      `Average win ${wins.length ? pct(avg(wins.map(p => p.ret))) : "–"} vs average loss ${losses.length ? pct(avg(losses.map(p => p.ret))) : "–"}`,
+      `Beat the same bet on the market ${beat} of ${n} times (${Math.round(beat / n * 100)}%)`];
+    const buys = ps.filter(p => p.action === "BUY"), sells = ps.filter(p => p.action === "SELL");
+    if (buys.length && sells.length) notes.push(`BUYs: ${buys.length}, avg ${pct(avg(buys.map(p => p.ret)))} · SELLs: ${sells.length}, avg ${pct(avg(sells.map(p => p.ret)))}`);
+    if (losses.length && wins.length && -avg(losses.map(p => p.ret)) > avg(wins.map(p => p.ret)))
+      notes.push("Losers are bigger than winners: being right often isn't enough if the misses cost more.");
+    const top3 = ps.slice(0, 3).reduce((s, p) => s + p.ret, 0);
+    if (n >= 6 && total > 0 && top3 > total) notes.push(`The top 3 picks earned more than the whole set (${pct(top3 / n)} of the ${pct(total / n)} average): a few names drive the result.`);
+    if (n >= 6 && total < 0 && ps.slice(-3).reduce((s, p) => s + p.ret, 0) < total) notes.push("The 3 worst picks lost more than the whole set: a few names drive the loss.");
+    if (repeats.length) notes.push("Picked on several days: " + repeats.slice(0, 5).map(([t, c]) => `${t} ×${c}`).join(", ") + " (each day counts once).");
+    if (n < 10) notes.push(`Only ${n} picks: too few to judge.`);
+    const ul = el("ul"); notes.forEach(x => ul.append(el("li", x)));
+    const tb = el("table"), b = tb.createTBody();
+    for (const p of ps) { const r = b.insertRow(), a = el("a", p.ticker);
+      a.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(p.ticker); a.target = "_blank"; a.rel = "noopener";
+      const c = el("td", p.action + " "); c.append(a);
+      r.append(c, el("td", fmtDay(p.date)), el("td", pct(p.ret), tone(p.ret)), el("td", "vs mkt " + pct(p.ret - p.spy), tone(p.ret - p.spy)));
+      if (p.days != null && p.days < 5) r.append(el("td", "week not over")); }
+    return [ul, tb]; };
+  const allPicks = (a.days || []).flatMap(d => d.picks || []);
   const days = a.days || [], lastDay = days[days.length - 1], lastWeek = (a.weeks || []).slice(-1)[0];
   const month = new Date(a.month + "-15").toLocaleDateString(undefined, { month: "long", year: "numeric" });
   const tiles = el("div", null, "tiles");
-  tiles.append(tile(lastDay ? "Latest day · " + fmtDay(lastDay.label) : "Latest day", lastDay), tile("This week", lastWeek),
-    tile(month, a.total), tile("BUY picks", a.buy), tile("SELL picks", a.sell));
+  tiles.append(tile(lastDay ? "Latest day · " + fmtDay(lastDay.label) : "Latest day", lastDay, lastDay?.picks), tile("This week", lastWeek, lastWeek?.picks),
+    tile(month, a.total, allPicks), tile("BUY picks", a.buy, allPicks.filter(p => p.action === "BUY")),
+    tile("SELL picks", a.sell, allPicks.filter(p => p.action === "SELL")));
   box.append(el("h2", "Scorecard"), tiles,
-    el("div", `Each pick is scored from its pick price to the ${fmtDay(a.as_of)} close. A SELL is right when the price fell. ` +
+    el("div", `Tap a scorecard for its picks and a deeper read. Each pick is scored from its pick price to the ${fmtDay(a.as_of)} close. A SELL is right when the price fell. ` +
       "\"vs market\" = how much better than making the same bet on the whole S&P 500 (SPY).", "sub"));
 
   const sh = a.short;  // short-term setups, replayed by morning.py over the past month
   if (sh) { const t2 = el("div", null, "tiles");
-    t2.append(tile("All short-term", sh.total), tile("Short-term BUYs", sh.buy), tile("Short-term SELLs", sh.sell));
+    t2.append(tile("All short-term", sh.total, sh.picks), tile("Short-term BUYs", sh.buy, sh.picks?.filter(p => p.action === "BUY")),
+      tile("Short-term SELLs", sh.sell, sh.picks?.filter(p => p.action === "SELL")));
     box.append(el("h2", "Short-term setups since " + fmtDay(sh.since)), t2,
       el("div", `Every short-term setup in the S&P 500 (the Short-term view), scored over the next week; ${sh.open} still ` +
         "inside their week. Backtest expectation: BUY +0.5% vs market, right 53%; SELL lags the market 0.26%.", "sub")); }
