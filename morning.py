@@ -115,6 +115,38 @@ def short_signal(c):
     return "HOLD", "no short-term setup"
 
 
+SHORT_HOLD = 5  # trading days: the short-term view's ~1-week horizon
+
+
+def short_review(data, days=20):
+    """Replay short_signal over the last `days` trading days of every downloaded stock and score each setup over the
+    next week (or to the latest close if a week hasn't passed yet). Nothing is logged: the signal uses only past closes."""
+    spy = closes(data, "SPY")
+    if spy is None or len(spy) < days + 2:
+        return None
+    rows = []
+    for t in (data.columns.get_level_values(0).unique() if hasattr(data, "columns") else list(data)):
+        c = closes(data, t)
+        if t == "SPY" or c is None or len(c) < 201:
+            continue
+        sma200, day = c.rolling(200).mean(), c.pct_change() * 100
+        for i in range(max(199, len(c) - days - 1), len(c) - 1):  # a setup at the latest close has no result yet
+            if day.iloc[i] > SHORT_DROP and c.iloc[i] >= sma200.iloc[i]:
+                continue  # can't be a setup; skip the slow check
+            sig = short_signal(c.iloc[:i + 1])
+            j = min(i + SHORT_HOLD, len(c) - 1)
+            if not sig or sig[0] == "HOLD" or c.index[i] not in spy.index or c.index[j] not in spy.index:
+                continue
+            rows.append({"date": str(c.index[i].date()), "ticker": t, "action": sig[0], "days": j - i,
+                         "ret": round(pick_return(sig[0], c.iloc[i], c.iloc[j]), 2),
+                         "spy": round(pick_return(sig[0], spy[c.index[i]], spy[c.index[j]]), 2)})
+    top = lambda key: [{x: r[x] for x in ("date", "ticker", "action", "ret")} for r in sorted(rows, key=key)[:3]]
+    return {"since": str(spy.index[-days - 1].date()), "total": grade(rows),
+            "buy": grade([r for r in rows if r["action"] == "BUY"]), "sell": grade([r for r in rows if r["action"] == "SELL"]),
+            "open": sum(r["days"] < SHORT_HOLD for r in rows),
+            "best": top(lambda r: -r["ret"]), "worst": top(lambda r: r["ret"])}
+
+
 def momentum(c):
     """12-1 momentum: return from 12 months ago to 1 month ago (skips the most recent month). None if too short."""
     return float(c.iloc[-22] / c.iloc[-253] - 1) if len(c) >= 253 else None
@@ -430,7 +462,7 @@ def self_analysis(data, today):
            "days": by(lambda r: r["date"]),
            "weeks": by(lambda r: (dt.date.fromisoformat(r["date"]) - dt.timedelta(days=dt.date.fromisoformat(r["date"]).weekday())).isoformat()),
            "best": sorted(scored, key=lambda r: -r["ret"])[:3], "worst": sorted(scored, key=lambda r: r["ret"])[:3],
-           "lessons": lessons(scored)}
+           "lessons": lessons(scored), "short": short_review(data)}
     with open(ANALYSIS, "w") as f:
         json.dump(out, f, separators=(",", ":"))
     return out
@@ -451,6 +483,14 @@ def print_self_analysis(a):
         print(f"  week of {w['label']}: {pct(w)}")
     for d in a["days"]:
         print(f"  {d['label']}: {pct(d)}")
+    st = a.get("short")
+    if st:
+        print(f"  SHORT-TERM SETUPS (app's Short-term view, replayed: every S&P 500 setup since {st['since']}, "
+              f"each scored over the next {SHORT_HOLD} trading days; {st['open']} still inside their week, scored to the latest close)")
+        print(f"    ALL:   {pct(st['total'])}\n    BUYS:  {pct(st['buy'])}\n    SELLS: {pct(st['sell'])}")
+        print("    backtest expectation: BUY +0.5% vs the market, right 53%; SELL lags the market 0.26%, right 53%")
+        for k in ("best", "worst"):
+            print(f"    {k}: " + ", ".join(f"{r['action']} {r['ticker']} {r['date']} {r['ret']:+.1f}%" for r in st[k]))
     print("  RULE-OF-THUMB LESSONS:")
     for x in a["lessons"]:
         print(f"   - {x}")
@@ -1017,6 +1057,10 @@ def _test():
     assert grade(rows) == {"n": 4, "hit": 50, "avg": 0.0, "vs_spy": 0.0}
     assert any("SELL AAA was picked on 2 days" in x for x in lessons(rows)) and "too few" in lessons(rows)[0]
     assert lessons([]) == ["No picks scored yet this month."]
+    up_c = pd.Series(np.concatenate([np.arange(100, 400, dtype=float), [376.0] + [380.0] * 5]),
+                     index=pd.bdate_range("2025-01-01", periods=306))  # -6% day in an uptrend, then +1.1%
+    rv = short_review({"AAA": pd.DataFrame({"Close": up_c}), "SPY": pd.DataFrame({"Close": up_c * 0 + 100})})
+    assert rv["buy"]["n"] == 1 and rv["sell"] is None and rv["buy"]["avg"] == 1.06 and rv["open"] == 0, rv
     print("ok")
 
 

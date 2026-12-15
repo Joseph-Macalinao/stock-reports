@@ -540,6 +540,13 @@ async function showAnalysis() {
     el("div", `Each pick is scored from its pick price to the ${fmtDay(a.as_of)} close. A SELL is right when the price fell. ` +
       "\"vs market\" = how much better than making the same bet on the whole S&P 500 (SPY).", "sub"));
 
+  const sh = a.short;  // short-term setups, replayed by morning.py over the past month
+  if (sh) { const t2 = el("div", null, "tiles");
+    t2.append(tile("All short-term", sh.total), tile("Short-term BUYs", sh.buy), tile("Short-term SELLs", sh.sell));
+    box.append(el("h2", "Short-term setups since " + fmtDay(sh.since)), t2,
+      el("div", `Every short-term setup in the S&P 500 (the Short-term view), scored over the next week; ${sh.open} still ` +
+        "inside their week. Backtest expectation: BUY +0.5% vs market, right 53%; SELL lags the market 0.26%.", "sub")); }
+
   // Claude's own read from the latest evening report
   const ev = reports.find(f => f.endsWith("evening.html"));
   if (ev) try {
